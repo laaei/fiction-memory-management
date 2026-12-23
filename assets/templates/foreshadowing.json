@@ -1,0 +1,16 @@
+{
+  "id": "FS-0000",
+  "type": "foreshadowing",
+  "status": "open",
+  "fact_status": "canon_text",
+  "surface_meaning": "",
+  "true_meaning": null,
+  "related_entities": [],
+  "setup_event_ids": [],
+  "development_event_ids": [],
+  "payoff_event_id": null,
+  "due_start": null,
+  "due_end": null,
+  "source": null,
+  "notes": ""
+}

@@ -1,0 +1,18 @@
+{
+  "id": "EV-000000-00",
+  "status": "canon_text",
+  "fact": "",
+  "time_start": null,
+  "time_end": null,
+  "location_id": null,
+  "participants": [],
+  "causes": [],
+  "consequences": [],
+  "source": {
+    "chapter": 0,
+    "path": "manuscript/chapters/000000.md",
+    "paragraphs": [],
+    "quote": ""
+  },
+  "tags": []
+}
