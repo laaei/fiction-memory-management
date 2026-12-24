@@ -19,6 +19,7 @@
 - **规划审校（`audit`）**：汇总结构校验，并提醒过期伏笔窗口、旧上下文缓存与后续细纲衔接核对清单。
 - **预算受控且防饿死的上下文组装（`build-context`）**：默认硬预算 `max_context_chars: 25000` 字符（约 1.5—1.8 万 token，较旧版 10 万字符/约 7 万 token 的全量倒包缩减约 75%）；超预算时在各板块预生成的多档无损 Markdown 版本间按价值降级（不切碎 JSON、不丢 `current_state`/上一章结尾/本章与后续细纲）。世界规则跨文件按相关度竞争小节额度（附未展开目录索引），上一章只默认带结尾 1800 字原文，卡片合并速览，事件单行紧凑格式按关键词+近期因果排序，人物保留完整 `current_state` 与近期历史。**全量能力不丢失**：`--full` 一键恢复全量原文/完整 JSON 大包，`--full-world`/`--full-recent`/`--full-events` 单独恢复某块，`--budget N` 自定义预算，`--stats` 打印各板块字数与 token 估算。拿到精简包后应按路径+段号定点 Read，禁止再全量重读所有设定/人物/正文把省下的 token 花回去。
 - **新名词/术语首现解释账本（`terms.jsonl`）**：专治“设定文档里写了、模型知道，正文第一次冒出来却不解释（如星元、星兽、破限），读者看懵”。自动从正文计算真实首现位置（支持别名与防子串误伤 `exclude_patterns`），强校验首现当章就近解释引文（≥8字连续原文、段号区间、窗口含词）与读者一句话定义 `reader_definition`；跨章延后解释须作者批准（`author_approved: true`）并受兑现期限约束。配套 `terms` 命令提供账本检查、客观首现 `--autofill` 回填与草稿首现窗口预检 `--draft`；`promote` 原子合并章节卡 `new_terms` 并对未解释首现词自动回滚。
+- **未登录私造新词自动发现（防 AI 顺手发明“淬体液”）**：模型常会写出设定里根本没有、却听着很合理的新名词（如设定只有“淬体剂”，正文写成“淬体液”），这类词既不在设定候选词里，模型也不会主动在 `new_terms` 申报。本 skill 直接从正文用“类别后缀字+命名句式”抽取候选并比对先前正史、设定语料与术语账本；设定里没有的疑似私造词在 `promote` 默认硬拦截并整体回滚（可配 `coined_term_gate`），附带近似已有词提示；`terms --draft` 无需 `--term` 也会自动列出，`--strict-draft` 可直接报错退出。
 
 ## 安装
 
@@ -84,7 +85,7 @@ python scripts/novel_memory.py promote "/path/to/your/novel" \
   --update-outline
 ```
 
-若覆盖已有正史，旧正文先备份至 `manuscript/revisions/`；若漏更新出场角色 `last_appearance`、章节卡 `new_terms` 未在账本登记或入账后 `validate` 报错（含新首现术语未解释），所有改动自动回滚。`new_terms` 既支持术语名字符串（须已在 `terms.jsonl`），也支持直接写 `{term, reader_definition, explanation}` 对象由 `promote` 一并原子合并入账。
+若覆盖已有正史，旧正文先备份至 `manuscript/revisions/`；若漏更新出场角色 `last_appearance`、章节卡 `new_terms` 未在账本登记、本章检出疑似私造未登记新名词（`coined_term_gate` 默认 `error`）或入账后 `validate` 报错（含新首现术语未解释），所有改动自动回滚。`new_terms` 既支持术语名字符串（须已在 `terms.jsonl`），也支持直接写 `{term, reader_definition, explanation}` 对象由 `promote` 一并原子合并入账。
 
 ### 5. 新名词/术语首现与读者解释检查（`terms`）
 
