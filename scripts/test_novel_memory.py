@@ -1289,5 +1289,15 @@ class BatchAndDraftCheckTests(unittest.TestCase):
         self.assertEqual(code2, 0)
 
 
+class RenToneBanTests(unittest.TestCase):
+    def test_ren_ai_tone_banned_and_normal_usage_kept(self) -> None:
+        cfg = {}
+        bad = ["# 第十九章　测试", "贺山海说：“裴照夜自己也没认！”", "“行，我认了。”", "他认栽了。"]
+        issues = novel_memory.draft_redline_issues(bad, cfg, 32)
+        self.assertTrue(any("认" in i and "表态腔" in i for i in issues), issues)
+        ok = ["# 第十九章　测试", "宫九域道：“上午输给你，我认。”", "模型认出了信号，他也认得那个字，做事很认真。"]
+        self.assertEqual(novel_memory.draft_redline_issues(ok, cfg, 32), [])
+
+
 if __name__ == "__main__":
     unittest.main()

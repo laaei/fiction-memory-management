@@ -2928,6 +2928,10 @@ _META_DISCOURSE_RE = re.compile(r"第[一二三四五六七八九十0-9]+章|本
 DEFAULT_DRAFT_BANNED_PHRASES = [
     "然而，", "然而,", "不禁", "忍不住", "仿佛", "宛如", "如同", "深吸一口气", "瞳孔骤缩", "嘴角勾起", "与此同时", "另一方面", "眼中闪过一丝",
 ]
+# AI 腔“认”字表态句式（2026-12-24 作者明令禁止）：
+# 打击“（自己）也没认 / 还没认”式传闻承认总结腔，以及“我认了 / 认栽”式收尾腔；
+# 不误伤“认出了 / 认得 / 认识 / 认真 / 我认。（正史口语）”。
+_REN_AI_RE = re.compile(r"(?:也|还|都)?没认(?=[！!。，”\"\s]|$)|我认了|认栽")
 
 
 def _cn_count(text: str) -> int:
@@ -3040,6 +3044,13 @@ def draft_redline_issues(
             b_hits.append(f"{b}×{c}")
     if b_hits:
         issues.append(f"禁词命中：{'、'.join(b_hits[:10])}")
+    ren_hits: list[str] = []
+    for idx, l in body_items:
+        for m in _REN_AI_RE.finditer(l):
+            s = max(0, m.start() - 6)
+            ren_hits.append(f"段{idx}:{l[s:m.end() + 4]}")
+    if ren_hits:
+        issues.append(f"AI“认”字表态腔 {len(ren_hits)} 处（改用点头/放话/张榜/具体动作）：{'；'.join(ren_hits[:4])}")
     if config.get("ban_latin_in_body", False):
         lat = re.findall(r"[A-Za-z]+", "\n".join(l for _, l in body_items))
         if lat:
