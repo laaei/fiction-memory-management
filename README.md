@@ -14,7 +14,11 @@
 - **场景化检索**：按章节、人物和关键词组装上下文，避免把整本书塞入提示词。
 - **正史隔离**：区分正文事实、作者设定、未来计划、模型推测和已废弃设定。
 - **连续性审校**：检查回述、时间线、人物状态、物品归属、角色认知与伏笔回收。
-- **确定性校验**：检查 JSON、重复 ID、章节编号及正文连续引文。
+- **确定性校验**：检查 JSON、重复 ID、章节编号、正文连续引文及段落号区间、章节卡与事件账双写一致性、外键引用、人物 `last_appearance`、状态快照与细纲状态同步。
+- **事务式入账（`promote`）**：正文、章节卡、事件账与细纲状态一次写入，漏更新角色或校验失败自动全量回滚并保留旧正文版本。
+- **规划审校（`audit`）**：汇总结构校验，并提醒过期伏笔窗口、旧上下文缓存与后续细纲衔接核对清单。
+- **防饿死上下文组装（`build-context`）**：自动并入世界规则、后续细纲前瞻窗口与最新状态快照；相关事件按关键词与近期度加权排序，人物默认只展开当前状态与最近历史。
+- **新名词/术语首现解释账本（`terms.jsonl`）**：专治“设定文档里写了、模型知道，正文第一次冒出来却不解释（如星元、星兽、破限），读者看懵”。自动从正文计算真实首现位置（支持别名与防子串误伤 `exclude_patterns`），强校验首现当章就近解释引文（≥8字连续原文、段号区间、窗口含词）与读者一句话定义 `reader_definition`；跨章延后解释须作者批准（`author_approved: true`）并受兑现期限约束。配套 `terms` 命令提供账本检查、客观首现 `--autofill` 回填与草稿首现窗口预检 `--draft`；`promote` 原子合并章节卡 `new_terms` 并对未解释首现词自动回滚。
 
 ## 安装
 
@@ -58,13 +62,48 @@ python scripts/novel_memory.py build-context "/path/to/your/novel" \
 
 可以重复传入 `--character` 和 `--keyword`。生成的上下文是检索起点，关键事实仍需回查正文；实际创作时还应补充别名和语义相关检索。
 
-### 3. 校验记忆文件
+### 3. 校验与审校记忆文件
 
 ```bash
 python scripts/novel_memory.py validate "/path/to/your/novel"
+python scripts/novel_memory.py audit "/path/to/your/novel"
 ```
 
-校验通过表示结构和引文可验证，不等于语义连续性完全正确。人物动机、视角可知性、时间逻辑等仍需单独审校。
+`validate` 强制核对：正史与章节卡对应、章节卡与 `events.jsonl` 双写一致、引文落在标注段落内、事件/伏笔外键真实存在、人物 `last_appearance` 不落后、最新快照不含已闭合伏笔、细纲状态与正史同步，以及 **`terms.jsonl` 术语首现解释校验**（`reader_definition` 非空、首现记录与正文真值一致、解释引文与段号/就近窗口核验、`deferred` 作者批准与期限）。
+`audit` 在此基础上给出非阻塞提醒：超过 `due_end` 仍未闭合的伏笔、未来 5 章进入窗口的伏笔、已定稿章节遗留的旧上下文缓存，以及后续 `planned` 细纲行速览。
+校验通过不等于语义连续性完全正确。人物动机、视角可知性、跨章赛程与赛制逻辑仍需按 `references/retrieval-and-audit.md` 审校。
+
+### 4. 事务式定稿入账（`promote`）
+
+当作者确认草稿定稿后，先写好该章完整章节卡并更新出场人物档案（含 `last_appearance`），再执行：
+
+```bash
+python scripts/novel_memory.py promote "/path/to/your/novel" \
+  --card drafts/card_000019.json \
+  --chapter-file drafts/chapter_000019.md \
+  --update-outline
+```
+
+若覆盖已有正史，旧正文先备份至 `manuscript/revisions/`；若漏更新出场角色 `last_appearance`、章节卡 `new_terms` 未在账本登记或入账后 `validate` 报错（含新首现术语未解释），所有改动自动回滚。`new_terms` 既支持术语名字符串（须已在 `terms.jsonl`），也支持直接写 `{term, reader_definition, explanation}` 对象由 `promote` 一并原子合并入账。
+
+### 5. 新名词/术语首现与读者解释检查（`terms`）
+
+```bash
+# 1) 查看全部已登记术语的真实首现章/段与解释核验结果（存在未解释首现等错误时退出码为 1）
+python scripts/novel_memory.py terms "/path/to/your/novel"
+
+# 2) 仅回填客观 first_appearance（绝不代填 explanation，防止假解释过关）
+python scripts/novel_memory.py terms "/path/to/your/novel" --autofill
+
+# 3) 草稿预检：查正史是否已首现过，并打印草稿首现段后 N 段窗口供判断是否解释清楚
+python scripts/novel_memory.py terms "/path/to/your/novel" \
+  --draft "drafts/第19章草稿.md" --chapter 19 --term 星元 --term 新造名词
+
+# 4) 快速查某个词在正史里第一次出现在哪
+python scripts/novel_memory.py terms "/path/to/your/novel" --term 星兽
+```
+
+此外 `build-context` 会自动输出「术语与名词首现解释」板块：列出尚未在正史介绍过的已登记术语、设定文档（`memory/world/*.md` 中加粗或反引号标记）里出现但正史从未用过的候选名词，以及已进入正史术语的 `reader_definition` 速查，从源头避免“写前读设定文档所以默认读者懂”。
 
 ## 记忆目录
 
@@ -81,6 +120,7 @@ memory/
   characters/                # 人物当前状态与历史
   events.jsonl               # 事件流水账
   foreshadowing.jsonl        # 伏笔与未结关系
+  terms.jsonl                # 术语/设定名词账本（读者定义与首现解释引文）
   world/                     # 世界设定
   state/                     # 可选状态快照
   templates/                 # 空白模板
@@ -106,6 +146,7 @@ memory/
 - 人物档案
 - 事件记录
 - 伏笔与未结关系
+- 术语与首现解释（`term.json`）
 - 章节写作简报
 
 初始化项目时，这些模板会复制到小说的 `memory/templates/`。
@@ -116,7 +157,7 @@ memory/
 python -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-测试覆盖非破坏性初始化、上下文组装、正文引文校验及伪引文拒绝。
+测试覆盖非破坏性初始化、伪引文拒绝、引文段落区间校验、章节卡/事件账双写一致性、外键完整性、`last_appearance` 同步、历史快照时间语义、细纲状态同步、`truth_status` 校验与上下文标注、相关事件近期度防饿死、`pov` 字符串不拆字、人物紧凑视图、世界规则与细纲前瞻自动加载、近期原文定位优先、`promote` 成功/失败回滚/幂等性、多章文件误传拦截、`audit` 提醒，以及术语账本全套规则（首现真值核对、就近窗口与滞后段数、跨章解释拦截、引文长度与段号范围、窗口含词防凑数、`exclude_patterns` 子串误伤与 `aliases` 别名首现、`deferred` 作者批准与逾期拦截、`delayed_payoff` 后章兑现、`--autofill` 只填客观首现不代填解释、未登记世界候选词警告/严格模式、`promote` 合并 `new_terms` 与失败回滚、`terms --draft` 首现窗口与解释句式提示、CLI 退出码）等（标准库 `unittest`）。
 
 ## 贡献
 

@@ -1,0 +1,29 @@
+{
+  "id": "TERM-0001",
+  "term": "",
+  "aliases": [],
+  "category": "力量体系",
+  "status": "active",
+  "explain_required": true,
+  "reader_definition": "",
+  "definition_source": "author_setting",
+  "intro_plan_chapter": null,
+  "exclude_patterns": [],
+  "first_appearance": {
+    "chapter": 0,
+    "path": "",
+    "paragraphs": [],
+    "quote": ""
+  },
+  "explanation": {
+    "mode": "same_scene",
+    "chapter": 0,
+    "path": "",
+    "paragraphs": [],
+    "quote": "",
+    "author_approved": false,
+    "explain_by_chapter": null,
+    "note": ""
+  },
+  "notes": ""
+}

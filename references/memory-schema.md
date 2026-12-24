@@ -17,6 +17,7 @@ memory/
   characters/CH-0001.json        # 人物档案与状态历史
   events.jsonl                   # 每行一个事件
   foreshadowing.jsonl            # 每行一个伏笔或未结关系
+  terms.jsonl                    # 每行一个设定性术语/名词（记录读者定义与首现解释出处）
   world/                         # 地理、势力、规则、物品等
   state/000180.json              # 可选：某章结束时的世界状态快照
   templates/                     # 初始化时复制的空白模板
@@ -47,6 +48,8 @@ memory/
 
 `quote` 必须是正文中的连续原文，可保留标点；校验时忽略空白差异。不得用省略号拼接。`author_setting` 改用设定文档路径和定位信息，不伪造章节号。
 
+**`paragraphs` 唯一编号约定（强校验）**：按正文 Markdown 文件的**非空行从 1 开始编号，文件首行 `# 第X章` 标题也计为第 1 段**（文件无标题行时自然从正文第 1 行计）。支持 `[p]` 单段或 `[p1, p2]` 区间。`validate` 不仅检查引文出现在文件中，还强制检查引文**确实落在标注的段落区间内**，杜绝“引文是真的、段号是瞎填的”。
+
 ## 4. 章节卡
 
 章节卡由定稿正文直接抽取，包含：
@@ -56,10 +59,11 @@ memory/
 - `summary`：通常100至300字，以完整表达因果为准，不机械限制。
 - `pov`、`time_start`、`time_end`、`location`。
 - `participants`：稳定实体ID数组。
-- `events`：本章事件数组，事件ID建议为 `EV-000037-01`。
+- `events`：本章事件数组，事件ID建议为 `EV-000037-01`。**必须与 `memory/events.jsonl` 双写一致**：同一事件 ID 在章节卡与全局事件账中的 `status`、`fact`、`source` 必须完全相同；本章每个 `canon_text` 全局事件也都必须出现在本章章节卡 `events` 中；卡内事件的 `source.chapter` 必须等于本章号（`promote` 会自动对齐）。
 - `state_changes`：变化前后的字段及来源事件ID。
 - `knowledge_changes`：知道、误解、怀疑、遗忘等认知变化。
 - `foreshadowing_changes`：伏笔的埋设、推进、回收或废弃。
+- `new_terms`：本章在正史中**首次引入**的设定性名词数组（默认 `[]`）。元素可以是字符串（该词须已作为 `term` 或 `aliases` 存在于 `terms.jsonl`），也可以是对象 `{ "term": "...", "reader_definition": "...", "explanation": {...} }`（`promote` 会原子 upsert 进 `terms.jsonl` 并校验）。若声明的词未在 `terms.jsonl` 或 `new_terms` 对象中给出，或本章定稿后 `validate` 发现该词/任何已登记需解释术语缺合格首现解释，`promote` 整体回滚。注意：只填**本章首次在正史出现**的词；前文已首现的词本章只是再次出现，不要填。
 - `open_questions`：抽取者无法确定的事项，不得自行补全。
 
 状态变化尽量写成结构化对象：
@@ -105,15 +109,17 @@ memory/
 保存稳定身份和随时间变化的历史：
 
 - `id`、姓名、别名、称呼、外貌和基础设定；
+- `speech_style`、`speech_example`：说话风格说明与一句典型台词（用于续写时保持角色口吻一致）；
 - `first_appearance`、`last_appearance`；
 - `current_state`：位置、伤病、持有物、目标、关系等当前值；
-- `state_history`：每次变化的章节、值和来源事件；
+- `state_history`：每次变化的章节、值和来源事件（`chapter` 整数，`source_event_ids` 指向真实存在的事件）；
 - `relationships`：对象ID、关系、认知偏差和变化历史；
 - `knowledge`：知道或误判的事件；
-- `unresolved_ties`：承诺、债务、误会、仇怨、共同秘密；
-- `source_refs`：相关章节和事件ID。
+- `unresolved_ties`：承诺、债务、误会、仇怨、共同秘密；**相关伏笔一旦 `resolved`，必须同步从本列表移除或改写为已闭合事实**；
+- `source_refs`：相关章节出处（推荐 `[{"type":"canon_text","chapter":N,"path":"manuscript/chapters/..."}]` 对象数组）。
 
 更新当前状态时不得删除历史。小人物再登场前同时读取 `current_state`、相关历史和 `unresolved_ties`。
+**强校验**：只要 `last_appearance` 是大于 0 的整数，就不得小于 `state_history` 或对象型 `source_refs` 中的最大章节号（防“只改了部分字段忘了刷 `last_appearance`”或反之）。`characters/*.json` 是**当前状态档案**而非历史快照，必须反映最新定稿状态。
 
 ## 7. 伏笔与未结关系
 
@@ -122,16 +128,20 @@ memory/
 - `id`、`type`：`foreshadowing`、`promise`、`debt`、`mystery`、`misunderstanding` 等；
 - `status`：`open`、`advanced`、`resolved`、`abandoned`；
 - `setup_event_ids`、`development_event_ids`、`payoff_event_id`；
-- `surface_meaning`、`true_meaning`；后者仍属计划时标为 `planned`；
+- `fact_status`：仅表示**伏笔埋设这件事**的事实来源（如第15章正文确实写了某人收到提示，则埋设为 `canon_text`）；
+- `surface_meaning`、`true_meaning`：埋设的表层含义与隐藏的真相解释；
+- **`truth_status`**（字段必填建议值：`planned` / `author_setting` / `canon_text`）：**专门描述 `true_meaning` 的真实度**。只要真相还没在定稿正文明确写出、也没经作者拍板确认，就必须是 `planned`（模型推测的剧情解释，角色不得当已知事实说出）；`fact_status: canon_text` 绝不自动把 `truth_status` 变成 `canon_text`。缺省时系统也按 `planned` 处理并在上下文中加警告注释。
 - `related_entities`；
-- `due_start`、`due_end`：仅表示提示窗口，不是强制机械回收；
+- `setup_event_ids`、`development_event_ids`、`payoff_event_id`：引用的所有事件 ID 必须真实存在于 `events.jsonl`。`status == "open"/"advanced"` 时禁止填 `payoff_event_id`；`status == "resolved"` 应填写真实 `payoff_event_id`。
+- `due_start`、`due_end`：仅表示提示窗口，不是强制机械回收；`audit` 会对超过 `due_end` 仍未推进完的伏笔给出审校提醒（不强行判错）；
 - `source`、`notes`。
 
-废弃伏笔需要说明原因；不要在正文中假装它从未存在。
+废弃伏笔需要说明原因（`abandoned`）；不要在正文中假装它从未存在。
 
 ## 8. 分层摘要
 
 采用固定闭区间：1—10、11—20，再汇总为1—100。每个摘要文件头部记录覆盖范围、来源章节和生成版本。
+区间未满但需要供近期写作检索时，允许使用**真实覆盖范围**命名的临时区间文件（如 `000011-000018.md`），头部注明待区间满后合并删除；**严禁把只覆盖 11—18 章的摘要命名为 `000011-000020.md`**，让下一章误信第 19—20 章已有摘要。
 
 摘要分为：
 
@@ -140,6 +150,35 @@ memory/
 - 高层摘要：卷级目标和长线变化，并保留关键事件ID。
 
 摘要是导航和压缩层，不是独立事实源。下层修订后，标记所有覆盖该章的上层摘要为过期并重建。定期从正文抽样核对摘要，防止误差逐层累积。
+
+## 8.5 术语首现与读者解释账本（`terms.jsonl`）
+
+专门解决“设定文档里写了，作者/模型知道，于是正文第一次冒出来时不解释，读者看懵”的问题（典型：第12章突然冒出“星元”，第13章才借别人提问解释）。
+
+每行一个 JSON 对象（模板 `assets/templates/term.json`）：
+
+- `id`：唯一 ID，建议 `TERM-0001`。
+- `term`：规范名称（如 `"星元"`），不可重复。
+- `aliases`：等价别名数组（如 `"青衡联合评测"` 的别名 `"联合评测"`）。脚本计算首现时同时搜索 `term` 与 `aliases`，取正史中**最早**出现的那个位置——如果简称先出现，简称处就是首次接触点，解释也应在那时给出。
+- `category`：自由分类（如 `力量体系` / `资源物品` / `星兽生物` / `境界称号` / `机构地名` / `赛事制度`）。
+- `status`：`active`（默认）或 `archived`（废弃不再用，跳过解释校验）。
+- `explain_required`：默认 `true`。**人物姓名**不需要解释读者也认识，不要把纯人名放进来或标 `explain_required: false`；设定性名词默认必须解释。标 `false` 的条目只做首现统计不做解释硬校验。
+- `reader_definition`：**写给读者看的一句话通俗定义**（是什么 + 干什么用/什么代价），`explain_required: true` 的非归档条目必填。写进 `memory/world/` 不算数，读者看不到设定文档。
+- `intro_plan_chapter`：计划首现章（可空），`build-context` 与 `audit` 会提前提醒准备解释。
+- `exclude_patterns`：正则数组，防止中文子串误伤。例如 `"破限"` 会命中 `"突破限制"`、`"打破限制"` 里的连续两字，填 `["突破限制", "打破限制"]` 后匹配落在排除串内的位置会被跳过，首现自动落到真正使用该术语的位置。
+- `first_appearance`：可空的**客观首现记录** `{ "chapter": N, "path": "manuscript/chapters/NNNNNN.md", "paragraphs": [p], "quote": "首现处词形" }`。若不填，脚本每次从 `manuscript/chapters/` 自动算真值；若填了，`validate` 会核对 `quote` 在标注段号内**且** `(chapter, 首段)` 与正文真实首现完全一致（填晚章节蒙混过关会报错）。`terms --autofill` 可批量补齐缺失的 `first_appearance`。
+- `explanation`：读者解释出处对象（当 `explain_required: true` 且该词已在正史出现时为必填）：
+  - `mode`：
+    - `inline` / `same_scene` / `contextual`：在首现当章就近解释（`contextual` 指借动作/语境自然展示含义）。`explanation.chapter` 必须等于首现章；`paragraphs`（段号统一按**含标题非空行从 1 计**，与事件 `source` 一致）范围须满足 `p1 >= max(1, 首现段-2)`、`p2 >= 首现段` 且 `p2 - 首现段 <= 生效滞后上限`（默认取 `project.json` 的 `term_explanation_max_lag_paragraphs`=10，词条可用 `max_lag_paragraphs` 字段单独覆盖，例如术语在章首日期牌先出现、隔十几段才正式解释的场景）；窗口文本必须含 `term` 或别名。
+    - `previously_explained`：概念先在前文展示过、后才正式命名。`chapter` 必须早于首现章，`paragraphs`/`quote` 指向早先章节的解释处。
+    - `deferred`：首现暂不解释（悬念/伏笔式延后）。**必须 `author_approved: true`**（仅作者本人可批准，模型严禁代填），且必须给 `explain_by_chapter`（整数 ≥ 首现章）。当前正史最大章号一旦超过 `explain_by_chapter` 仍为 `deferred`，`validate` 报错（逾期不解释）。
+    - `delayed_payoff`：延后解释已在后章兑现。必须 `author_approved: true`、`chapter > 首现章`，并在该后章给出真实解释 `paragraphs` 与 `quote`。
+  - `quote`：**至少 8 个非空白字符的正文连续原文**（防止只写“星元”二字充数，或拼接两段话），必须真实落在 `paragraphs` 标注的段落内（`validate` 用与事件相同的 `quote_in_paragraphs` 规则核验）。
+
+**项目配置（`memory/project.json` 可调）**：
+- `term_explanation_max_lag_paragraphs`（默认 `10`）：同章首现后允许的最大滞后非空段数。
+- `max_term_candidate_warnings`（默认 `20`）：设定文档加粗/反引号候选词在正史出现但未登记进 `terms.jsonl` 时，最多展开多少条警告（这类候选词默认产生警告不阻断；若把 `term_candidates_as_errors` 设为 `true` 则升级为硬错误）。候选词提取会自动排除 `memory/characters/` 中的姓名与别名、常见人物称谓后缀（医生/老师/教官/校长/主任）、加粗强调常用词与 `term_candidate_stopwords`（项目自定义忽略词数组）。
+- **未登记新造词的两道网**：① `terms.jsonl` 管“已登记词”的首现与解释硬校验；② `terms --draft <文件> --term 新词...` + 章节卡 `new_terms` 强制声明 + `build-context` 列出“设定文档里有但正史从未用过的候选词”管“未登记新词漏网”。
 
 ## 9. 修订与写回
 
@@ -152,3 +191,14 @@ memory/
 5. 检查后续章节是否引用旧事实，列出需要联动修改的位置。
 
 只有定稿内容进入正式账本。草稿中的新人物、新事件和新背景保持 `planned`，直到定稿或作者明确确认为设定。
+
+### 9.1 状态快照（`state/NNNNNN.json`）的时间语义
+
+历史快照记录的是**第 N 章末那一刻**的未结事项，因此“当时未结、后来第 N+5 章才回收”的伏笔出现在早期快照的 `pending_loops` 里是**正确的历史记录**，`validate` 不会拿后来的回收去误判它。但**最新的那份状态快照**代表当前状态，不得再列出截至该快照章已 `resolved`/`abandoned` 的伏笔。
+
+### 9.2 事务式写回（`promote`）与细纲同步
+
+- 推荐命令：`python scripts/novel_memory.py promote <root> --card <card.json> [--chapter-file <单章.md>] [--update-outline]`。
+- 行为：原子替换本章在 `manuscript/chapters/`、`memory/chapter_cards/`、`events.jsonl` 中的记录（旧事件按本章整批替换、不重复追加；旧正文被覆盖前自动备份到 `manuscript/revisions/`），合并章节卡 `new_terms` 到 `terms.jsonl`（若 `terms.jsonl` 不存在则一并创建），并在指定 `--update-outline` 时把细纲对应行 `draft`/`planned` 改为 `canon_text`。
+- 回滚保护：写入后若发现任何出场人物档案缺失或 `last_appearance < 本章`（且未显式加 `--allow-unupdated-characters`）、`new_terms` 未在 `terms.jsonl` 登记，或 `validate_project` 报任何 error（包括本章新首现术语未解释），自动还原所有被改文件并删除本次新增文件。
+- 细纲同步硬约束：已有 `canon_text` 正史正文与章节卡的章节，细纲状态必须是 `canon_text`；细纲标 `canon_text` 的行必须有对应正史文件。违反即 `validate` 报错。
