@@ -167,3 +167,9 @@ python -m unittest discover -s scripts -p "test_*.py" -v
 ## 许可证
 
 本项目采用 [MIT License](LICENSE)。
+
+
+## 批量续写省 token 工具（2026-12-24）
+
+- `build-context <root> --chapters 19-21`：一次生成覆盖多章的共享上下文包（自动把本批细纲角色名与术语并入检索关键词），避免逐章重复打包。
+- `check-draft <root> --draft ... [--new-term 词 ...] [--write-qc-report ...] [--suggestions-out ...] [--strict]`：一条命令完成自动拆章、字数/质检/去味/钩子复刻评分、红线与私造词检查、跨章顺序术语首现验证，并自动生成可直接过 `inspect_terms` 强校验的 `new_terms` JSON 与完整 Markdown 质检报告。详见 `SKILL.md`《批量续写 2—4 章极速路径》与阈值速查表。

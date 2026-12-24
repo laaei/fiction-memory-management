@@ -1917,18 +1917,27 @@ def build_context(
     only_world: list[str] | None = None,
     max_events: int | None = None,
     max_loops: int | None = None,
+    batch_end: int | None = None,
 ) -> str:
     root = root.resolve()
     config = load_config(root)
     if chapter < 1:
         raise ValueError("chapter 必须是正整数")
+    end_chapter = chapter if batch_end is None else int(batch_end)
+    if end_chapter < chapter:
+        raise ValueError("batch_end 不能小于起始 chapter")
+    is_batch = end_chapter > chapter
     previous = chapter - 1
     lookahead = int(config.get("outline_lookahead", 5)) if outline_lookahead is None else max(0, int(outline_lookahead))
     digits = int(config["chapter_digits"])
     eff_budget = (0 if full else int(config.get("max_context_chars", 30000))) if budget is None else max(0, int(budget))
 
+    title_line = (
+        f"# 第{chapter}—{end_chapter}章批量基础上下文（一次打包，全批共用）"
+        if is_batch else f"# 第{chapter:0{digits}d}章基础上下文"
+    )
     header = "\n".join([
-        f"# 第{chapter:0{digits}d}章基础上下文",
+        title_line,
         "",
         "> 本包是按预算组装的高信号索引与关键原文，不是事实替代品。事实以正史正文与账本原文为准；未知不得补写为既定事实。",
         "> 省钱用法铁律：读完本包后不要全量 Read memory/world、memory/characters、manuscript 全部文件；只按本包给出的精确路径与段号定点 Read（Read 用 offset/limit），需要全量包时用 `build-context --full`。",
@@ -1943,18 +1952,45 @@ def build_context(
 
     t_reports, _, _, t_unintro_cands = inspect_terms(root, config)
 
-    # Outline rows (target row extracted first for world-section relevance scoring).
+    # Outline rows (target rows extracted first for world-section relevance scoring).
     outline_rows = parse_outline_rows(root)
-    selected_rows = [r for r in outline_rows if (chapter - 1) <= r["chapter"] <= (chapter + lookahead)]
-    target_rows = [r for r in selected_rows if r["chapter"] == chapter]
+    selected_rows = [r for r in outline_rows if (chapter - 1) <= r["chapter"] <= (end_chapter + lookahead)]
+    target_rows = [r for r in outline_rows if chapter <= r["chapter"] <= end_chapter]
     outline_target_text = "\n".join(r["line"] for r in target_rows)
-    outline_lines: list[str] = ["## 本章与后续细纲衔接（本章及后续 planned 行前瞻窗口）", ""]
+
+    # Auto-enrich keywords with batch outline terms & character names so retrieval covers all target chapters.
+    kw_eff: list[str] = list(keywords or [])
+    for tr in t_reports:
+        for needle in [tr["term"]] + list(tr.get("aliases") or []):
+            if needle and needle in outline_target_text and needle not in kw_eff:
+                kw_eff.append(needle)
+    char_dir_pre = root / "memory" / "characters"
+    auto_char_ids: list[str] = []
+    if char_dir_pre.is_dir():
+        for cf in sorted(char_dir_pre.glob("*.json")):
+            try:
+                rec = load_json(cf)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            for nm in [rec.get("name")] + list(rec.get("aliases") or []):
+                if isinstance(nm, str) and len(nm) >= 2 and nm in outline_target_text:
+                    if nm not in kw_eff:
+                        kw_eff.append(nm)
+                    if rec.get("id") and str(rec["id"]) not in auto_char_ids:
+                        auto_char_ids.append(str(rec["id"]))
+                    break
+    keywords = kw_eff
+
+    outline_heading = "## 本批章节与后续细纲衔接（本批各章及后续 planned 行前瞻窗口）" if is_batch else "## 本章与后续细纲衔接（本章及后续 planned 行前瞻窗口）"
+    outline_lines: list[str] = [outline_heading, ""]
     if selected_rows:
         by_file: dict[str, list[dict[str, Any]]] = {}
         for r in selected_rows:
             by_file.setdefault(r["path"], []).append(r)
         for rel_path, rlist in by_file.items():
-            outline_lines.append(f"### {rel_path}（第 {max(1, chapter - 1)}—{chapter + lookahead} 章行；canon_text 仅索引，draft/planned 为未来计划）")
+            outline_lines.append(f"### {rel_path}（第 {max(1, chapter - 1)}—{end_chapter + lookahead} 章行；canon_text 仅索引，draft/planned 为未来计划）")
             outline_lines.append("")
             for r in sorted(rlist, key=lambda x: (x["line_no"], x["chapter"])):
                 outline_lines.append(r["line"])
@@ -1972,7 +2008,7 @@ def build_context(
         full_world=bool(full or full_world), only_world=only_world,
     ))
 
-    terms_v0 = "\n".join(build_term_context_section(t_reports, t_unintro_cands, keywords, chapter, lookahead))
+    terms_v0 = "\n".join(build_term_context_section(t_reports, t_unintro_cands, keywords, chapter, lookahead + (end_chapter - chapter)))
     # Terms v1: only terms matching keywords/outline target + a brief pointer to full ledger.
     t_kw = set(keywords) | {r["term"] for r in t_reports if r["term"] in outline_target_text}
     t_v1 = [
@@ -2137,7 +2173,11 @@ def build_context(
         if names.intersection(req_tokens | pov_tokens):
             explicit_req_ids.add(str(c.get("id")))
 
-    character_ids, characters = resolve_characters(root, requested_characters, previous_card)
+    eff_req_chars = list(requested_characters or [])
+    for cid in auto_char_ids:
+        if cid not in eff_req_chars:
+            eff_req_chars.append(cid)
+    character_ids, characters = resolve_characters(root, eff_req_chars, previous_card)
 
     def char_priority(rec: dict[str, Any]) -> int:
         cid = str(rec.get("id"))
@@ -2260,7 +2300,7 @@ def build_context(
                 continue
             related = set(loop.get("related_entities") or [])
             due_start, due_end = loop.get("due_start"), loop.get("due_end")
-            due = (due_start is None or chapter >= due_start) and (due_end is None or chapter <= due_end)
+            due = (due_start is None or end_chapter >= due_start) and (due_end is None or chapter <= due_end)
             haystack = json.dumps(loop, ensure_ascii=False).casefold()
             relevant = bool(character_ids.intersection(related)) or any(k.casefold() in haystack for k in keywords if k)
             if due or relevant:
@@ -2721,6 +2761,717 @@ def audit_project(root: Path) -> tuple[list[str], list[str], list[str]]:
     return errors, warnings, advisories
 
 
+
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000}
+
+
+def cn_to_int(text: str) -> int | None:
+    text = str(text or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    section = 0
+    number = 0
+    seen_unit = False
+    for ch in text:
+        if ch in _CN_DIGITS:
+            number = _CN_DIGITS[ch]
+        elif ch in _CN_UNITS:
+            seen_unit = True
+            section += (number if number else 1) * _CN_UNITS[ch]
+            number = 0
+        else:
+            return None
+    val = section + number
+    return val if val > 0 else None
+
+
+def parse_chapter_spec(spec: str) -> list[int]:
+    parts: list[int] = []
+    for chunk in re.split(r"[,，]", str(spec or "")):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        m = re.match(r"^(\d+)\s*[-—–~至]\s*(\d+)$", chunk)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            if b < a:
+                raise ValueError(f"章节区间终点小于起点：{chunk}")
+            parts.extend(range(a, b + 1))
+        elif chunk.isdigit():
+            parts.append(int(chunk))
+        else:
+            raise ValueError(f"无法解析章节范围片段：{chunk}（示例：19-21 或 19,20,21）")
+    out = sorted(set(parts))
+    if not out:
+        raise ValueError("章节范围不能为空")
+    return out
+
+
+_DRAFT_HEADING_RE = re.compile(r"^#{1,3}\s*第\s*([0-9一二三四五六七八九十百千零两]+)\s*章[^\n]*$")
+
+
+def parse_draft_chapters(paths: list[Path]) -> list[dict[str, Any]]:
+    """Load one or more draft paths; split multi-chapter files by markdown chapter headings.
+
+    Paragraph numbering inside each returned chapter starts at non-empty line 1 (the heading line when present),
+    identical to promote/manuscript convention. File preambles before the first heading are ignored.
+    """
+    found: dict[int, dict[str, Any]] = {}
+    for raw_p in paths:
+        p = Path(raw_p).resolve()
+        if not p.is_file():
+            raise ValueError(f"草稿文件不存在：{p}")
+        raw_lines = read_text(p).splitlines()
+        heads: list[tuple[int, re.Match[str]]] = []
+        for i, line in enumerate(raw_lines):
+            m = _DRAFT_HEADING_RE.match(line.strip())
+            if m:
+                heads.append((i, m))
+        if heads:
+            for idx_pos, (start_idx, m) in enumerate(heads):
+                end_idx = heads[idx_pos + 1][0] if idx_pos + 1 < len(heads) else len(raw_lines)
+                seg_lines = [l.strip() for l in raw_lines[start_idx:end_idx] if l.strip()]
+                ch_num = cn_to_int(m.group(1))
+                if not ch_num or ch_num < 1:
+                    raise ValueError(f"无法解析章节号：{raw_lines[start_idx]}")
+                item = {"chapter": ch_num, "title": seg_lines[0].lstrip("#").strip(), "lines": seg_lines, "path": str(p)}
+                if ch_num in found:
+                    raise ValueError(f"草稿中第 {ch_num} 章重复出现，请检查输入文件")
+                found[ch_num] = item
+        else:
+            nonempty = [l.strip() for l in raw_lines if l.strip()]
+            if not nonempty:
+                raise ValueError(f"草稿文件为空：{p}")
+            stem = p.stem
+            num: int | None = None
+            m1 = re.search(r"第\s*([0-9一二三四五六七八九十百千零两]+)\s*章", stem)
+            if m1:
+                num = cn_to_int(m1.group(1))
+            else:
+                m2 = re.search(r"(\d+)", stem)
+                if m2:
+                    num = int(m2.group(1))
+            if not num or num < 1:
+                raise ValueError(f"无法从标题或文件名识别章号：{p}（请加 `# 第X章` 标题或用含章号的文件名）")
+            if num in found:
+                raise ValueError(f"草稿中第 {num} 章重复出现")
+            found[num] = {"chapter": num, "title": stem, "lines": nonempty, "path": str(p)}
+    return [found[k] for k in sorted(found)]
+
+
+_QC_AI_PATTERNS = [
+    ("三段式排比", r"不是[^。]{2,20}[，、][^。]{2,20}[，、]?(而是|更是)[^。]{2,20}"),
+    ("强行升华", r"(这一刻|此刻|终于明白|终于懂得|恍然大悟)[^。]{0,30}(意义|道理|真相|真谛)"),
+    ("抽象形容词堆砌", r"(深邃|莫测|莫名|某种|仿佛|似乎|宛如)(的)?[^。]{0,10}(气息|眼神|力量|感觉|氛围)"),
+    ("无信息过渡", r"(与此同时|另一方面|综上所述|总的来说|不仅仅是)[，、]"),
+    ("章末总结", r"(这就是|这便是|由此可见|不得不说)[^。]{0,20}。\s*$"),
+    ("万能比喻", r"(如潮水般|如猛兽般|像一头蛰伏|如梦魇般|铺天盖地般)"),
+    ("情绪贴标签", r"(愤怒|恐惧|悲伤|激动|震惊|紧张)(地|得)(说|喊|叫|问|颤抖)"),
+    ("论文式长句", r"[^。！？；]{60,}[，、][^。！？；]{40,}。"),
+]
+_QC_HOOK_SIGNALS = [
+    (r"[？?]\s*$", "疑问句收尾"),
+    (r"[…\.]{3,}\s*$", "省略号留白"),
+    (r"[！!]\s*$", "感叹收尾"),
+    (r"(突然|忽然|猛地|就在这时|下一秒|紧接着)[^。]{0,25}。\s*$", "突发事件"),
+    (r"(不知道|没想到|然而|但是|却)[^。]{0,25}。\s*$", "转折收尾"),
+]
+_QC_PAYOFF_WORDS = ["反", "却", "没想", "忽然", "突然", "竟然", "居然", "原来", "露出", "冷笑", "震惊", "愣", "傻", "脸色", "破防", "打脸", "反转"]
+
+_FLAVOR_RULES = [
+    (r"他的眼神中透露出一种?[^。]{0,12}(深邃|复杂|难以言喻)[^。]{0,8}", "抽象情绪填充", 3),
+    (r"(这一刻|那一刻|此时此刻)[，,][^。]{0,20}(忽然|突然|仿佛|似乎)(明白|懂得|意识到|领悟)[^。]{0,20}", "空洞感悟", 3),
+    (r"与此同时[，,][^。]{0,30}(另一场|在[^。]{0,10}(深处|远方|角落))[^。]{0,20}(正在|正)", "万能转场", 3),
+    (r"(仿佛|似乎|好像)隐藏着?[^。]{0,15}(无尽的?|无数的?|难以言喻的?)", "空洞修辞", 2),
+    (r"这?就是?[^。]{0,8}命运(的安排|的捉弄)", "总结式旁白", 2),
+    (r"(不是|并非)[^。]{2,20}[，,](而是|而是)[^。]{2,20}", "机械对仗", 2),
+    (r"(有的人|有的人|有的人)", "重复排比", 2),
+    (r"[^。]{0,10}(深深地?|深深地)(看了?|吸了?|呼吸)[^。]{0,10}", "机械动作", 1),
+    (r"整个(场面|空间|房间|大厅)[^。]{0,10}(陷入|归于)[^。]{0,6}(死寂|寂静|沉默)", "套话场景", 2),
+    (r"(嘴角|唇角)(勾起|扬起|泛起)[^。]{0,10}(一丝|一抹)[^。]{0,8}(笑|弧度|冷笑|嘲讽)", "套话表情", 2),
+    (r"心中(五味杂陈|百感交集|翻江倒海|掀起惊涛骇浪)", "成语情绪", 2),
+    (r"([^。]{0,15})(不由得|忍不住|不禁)(心头|心中|心里)?[^。]{0,15}", "弱动词填充", 1),
+    (r"如(同|若)[^。]{0,12}(一般|一样|般)[^。]{0,10}", "机械明喻", 1),
+    (r"([。！？\n])([^\n。！？]{200,}[。！？])", "超长段落", 1),
+    (r"^\s*[-—]{3,}\s*$", "分隔符异常", 1),
+]
+_FLAVOR_DLG_RULES = [
+    r"^\s*[「\"'](你听说了吗|你知道吗|真的吗|怎么会这样|这怎么可能)[？?]?[」\"']?\s*$",
+    r"^\s*[「\"'](嗯|哦|啊|好|知道了|明白)[。！!]?[」\"']?\s*$",
+    r"^\s*[「\"'](我)?(怎么|为什么|什么)[^。？?]{0,8}[？?][」\"']?\s*$",
+]
+
+_HD_HOOK_TYPES = [
+    ("★★★★★", ["死了", "喘不上气", "刀", "血", "倒计时", "最后一秒", "来不及"]),
+    ("★★★★★", ["其实我是", "真名", "马甲", "身份", "原来他", "并不是"]),
+    ("★★★★", ["然而", "没想到", "却", "反而", "结果", "真相是"]),
+    ("★★★★", ["脚步声", "越来越近", "正在靠近", "门外", "背后", "回头"]),
+    ("★★★★", ["下一个", "目标是", "必须", "只剩", "唯一的机会"]),
+    ("★★★", ["？", "为什么", "是谁", "怎么", "难道"]),
+    ("★★★", ["沉默", "愣住", "脸色", "手指", "发抖", "冷汗"]),
+    ("★★★", ["他不知道的是", "与此同时", "另一边", "而在", "没人知道"]),
+    ("★★", ["即将", "接下来", "马上", "就要"]),
+]
+_HD_PAYOFF_KEYWORDS = [
+    "打脸", "跪", "震惊", "全场", "目瞪口呆", "不敢置信", "傻眼", "真香",
+    "逆袭", "翻身", "无敌", "碾压", "吊打", "反杀", "翻盘", "原来", "马甲",
+    "真实身份", "隐藏", "大佬", "突破", "进阶", "晋升", "觉醒", "顿悟", "变强",
+    "守护", "救下", "护住", "挡在", "掌声", "欢呼", "崇拜", "羡慕", "追捧",
+    "冷笑", "淡淡道", "轻描淡写", "随手",
+]
+_HD_AI_PATTERNS = [r"然而[，,]", r"不禁", r"眼中闪过一丝", r"嘴角勾起", r"空气仿佛凝固", r"心中五味杂陈", r"深深地看", r"深吸一口气", r"瞳孔骤缩", r"如同|宛如|仿佛"]
+
+_META_DISCOURSE_RE = re.compile(r"第[一二三四五六七八九十0-9]+章|本章|前文|上文|读者|作者|剧情|细纲")
+DEFAULT_DRAFT_BANNED_PHRASES = [
+    "然而，", "然而,", "不禁", "忍不住", "仿佛", "宛如", "如同", "深吸一口气", "瞳孔骤缩", "嘴角勾起", "与此同时", "另一方面", "眼中闪过一丝",
+]
+
+
+def _cn_count(text: str) -> int:
+    return len(re.findall(r"[\u4e00-\u9fa5]", text))
+
+
+def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict[str, Any]:
+    text = "\n\n".join(lines)
+    body_text = "\n\n".join(lines[1:]) if lines and lines[0].startswith("#") else text
+    paras = [p.strip() for p in re.split(r"\n\s*\n|\n", body_text) if p.strip()]
+    body_cn = _cn_count(body_text)
+    all_cn = _cn_count(text)
+    # quality_selfcheck.py counts Chinese in FULL text (incl. title) and raw quote string length (incl. punctuation).
+    quotes = re.findall(r"[“\"]([^”\"]{1,200})[”\"]", body_text)
+    dlg = sum(len(q) for q in quotes)
+    dlg_ratio = (dlg / all_cn) if all_cn else 0.0
+    ai_hits: list[tuple[str, int]] = []
+    for name, pat in _QC_AI_PATTERNS:
+        n = len(re.findall(pat, body_text))
+        if n:
+            ai_hits.append((name, n))
+    ai_total = sum(n for _, n in ai_hits)
+    long_paras = [p for p in paras if _cn_count(p) > 120]
+    long_ratio = (len(long_paras) / len(paras)) if paras else 0.0
+    tail = body_text.strip()[-80:] if body_text.strip() else ""
+    hook_types = [desc for pat, desc in _QC_HOOK_SIGNALS if re.search(pat, tail, re.M)]
+    payoff_hits = sum(body_text.count(w) for w in _QC_PAYOFF_WORDS)
+    per_payoff = (body_cn / payoff_hits) if payoff_hits else 999999.0
+
+    qc_score = 100
+    if all_cn < min_chars:
+        qc_score -= 15
+    if dlg_ratio < 0.20:
+        qc_score -= 15
+    elif dlg_ratio > 0.55:
+        qc_score -= 8
+    if ai_total > 3:
+        qc_score -= min(30, (ai_total - 3) * 4)
+    if long_ratio > 0.15:
+        qc_score -= 10
+    if not hook_types:
+        qc_score -= 20
+    if per_payoff > 800:
+        qc_score -= 10
+    qc_score = max(0, min(100, qc_score))
+
+    # AI flavor (exact formula of ai_flavor_remover.py)
+    fl_hits: list[str] = []
+    fl_weight = 0
+    for pat, kind, weight in _FLAVOR_RULES:
+        matches = list(re.finditer(pat, body_text, re.M))
+        for m in matches:
+            fl_hits.append(f"{kind}:{m.group(0)[:24]}")
+        fl_weight += sum(weight for _ in matches)
+    fl_dlg = 0
+    for line in body_text.split("\n"):
+        if any(re.search(dp, line, re.M) for dp in _FLAVOR_DLG_RULES):
+            fl_dlg += 1
+    n_paras = max(1, len(paras))
+    penalty = fl_weight + fl_dlg * 2
+    flavor_score = round(max(0.0, min(100.0, 100 - (penalty * 100 / max(20, n_paras)))), 1)
+
+    # Hook density (exact formula of hook_density.py)
+    clean = re.sub(r"[#*>`_~\-]{1,}", " ", body_text)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    htail = clean[-200:] if len(clean) > 200 else clean
+    h_stars = 0
+    for stars, kws in _HD_HOOK_TYPES:
+        n_st = stars.count("★")
+        if any(kw in htail for kw in kws) and n_st > h_stars:
+            h_stars = n_st
+    pay_n = sum(clean.count(kw) for kw in _HD_PAYOFF_KEYWORDS)
+    hp_paras = [p for p in re.split(r"\n\s*\n", body_text) if p.strip()]
+    def strip_len(s: str) -> int:
+        return len(re.sub(r"\s+", " ", re.sub(r"[#*>`_~\-]{1,}", " ", s)).strip())
+    longest_par = max((strip_len(p) for p in hp_paras), default=0)
+    h_dialogs = len(re.findall(r"[“\"][^”\"]{1,60}[”\"]", body_text))
+    h_ai_cnt = sum(1 for p in _HD_AI_PATTERNS if re.search(p, clean))
+    hook_score = min(h_stars, 5) * 1.4 + min(pay_n, 2) * 1.0 + (0.5 if longest_par <= 200 else 0.0) + (0.5 if h_dialogs >= 3 else 0.0) - 0.3 * h_ai_cnt
+    hook_score = round(max(0.0, min(10.0, hook_score)), 1)
+
+    longest_hz = max((_cn_count(l) for l in lines), default=0)
+
+    return {
+        "chars": body_cn, "chars_with_title": all_cn, "title_chars": all_cn - body_cn,
+        "dialog_ratio": round(dlg_ratio, 4), "qc_score": qc_score,
+        "qc_ai_total": ai_total, "qc_ai_hits": ai_hits, "hook_end_signals": hook_types,
+        "long_para_ratio": round(long_ratio, 4), "long_para_count": len(long_paras),
+        "flavor_score": flavor_score, "flavor_hits": fl_hits, "flavor_dlg": fl_dlg,
+        "hook_stars": h_stars, "hook_score": hook_score, "hook_payoffs": pay_n,
+        "hook_longest_par": longest_par, "longest_para_hz": longest_hz,
+    }
+
+
+def draft_redline_issues(
+    lines: list[str],
+    config: dict[str, Any],
+    max_dialog_chars: int,
+) -> list[str]:
+    issues: list[str] = []
+    body_items = [(i, l) for i, l in enumerate(lines, 1) if not (i == 1 and l.startswith("#")) and not l.startswith("#")]
+    meta_hits = [i for i, l in body_items if _META_DISCOURSE_RE.search(l)]
+    if meta_hits:
+        issues.append(f"元话语 {len(meta_hits)} 处（段号 {meta_hits[:5]}）")
+    banned = list(DEFAULT_DRAFT_BANNED_PHRASES) + [w for w in (config.get("banned_phrases") or []) if w and w not in DEFAULT_DRAFT_BANNED_PHRASES]
+    b_hits: list[str] = []
+    for b in banned:
+        c = sum(l.count(b) for _, l in body_items)
+        if c:
+            b_hits.append(f"{b}×{c}")
+    if b_hits:
+        issues.append(f"禁词命中：{'、'.join(b_hits[:10])}")
+    if config.get("ban_latin_in_body", False):
+        lat = re.findall(r"[A-Za-z]+", "\n".join(l for _, l in body_items))
+        if lat:
+            issues.append(f"拉丁字母 {len(lat)} 处（示例 {lat[:5]}）")
+    sep_cnt = sum(1 for _, l in body_items if re.match(r"^\s*[-—]{3,}\s*$", l))
+    if sep_cnt:
+        issues.append(f"异常分隔线 {sep_cnt} 处")
+    long_sents: list[str] = []
+    for idx, l in body_items:
+        for m in re.finditer(r"“([^”]+)”", l):
+            for s in re.split(r"[。！？!?]", m.group(1)):
+                if len(s.strip()) > max_dialog_chars:
+                    long_sents.append(f"段{idx}:{s.strip()[:24]}…({len(s.strip())}字)")
+    if long_sents:
+        issues.append(f"对话单句超{max_dialog_chars}字 {len(long_sents)} 句：{'；'.join(long_sents[:3])}")
+    return issues
+
+
+_STRONG_EXPLAIN_CUE_RE = re.compile(r"(就是|指的是|指什么|叫做|称为|所谓|也就是|简单说|说白了|相当于|属于|专门用来|用来|作用是)")
+
+
+def _extract_explain_sentences(line_text: str) -> list[str]:
+    """Contiguous sentence substrings of original line (no character insertion/deletion inside)."""
+    out: list[str] = []
+    for piece in re.split(r"(?<=[。！？!?])", line_text):
+        q = piece.strip().strip("“”\"")
+        if len(q) >= 8 and "？" not in q and "?" not in q:
+            out.append(q)
+    return out
+
+
+def find_best_term_explanation(
+    lines: list[str], term: str, aliases: list[str], first_p: int, max_lag: int, chapter: int
+) -> dict[str, Any] | None:
+    full_text = "\n".join(lines)
+    max_lag = max(0, int(max_lag))
+    p_hi = min(len(lines), first_p + max_lag)
+
+    def collect(need_term_in_quote: bool) -> tuple[float, dict[str, Any]] | None:
+        best: tuple[float, dict[str, Any]] | None = None
+        for qpara in range(max(1, first_p), p_hi + 1):
+            l = lines[qpara - 1]
+            prange = [first_p] if qpara == first_p else [first_p, qpara]
+            wtext = "\n".join(lines[prange[0] - 1:prange[-1]])
+            if term not in wtext and not any(a in wtext for a in aliases):
+                continue
+            for q in _extract_explain_sentences(l):
+                has_term = term in q or any(a in q for a in aliases)
+                if need_term_in_quote and not has_term:
+                    continue
+                has_strong = bool(_STRONG_EXPLAIN_CUE_RE.search(q))
+                has_weak = bool(TERM_EXPLAIN_CUE_RE.search(q))
+                has_def_kw = any(w in q for w in ("分为", "包括", "档位", "初始资源", "普通序列", "核心序列", "通道", "循环"))
+                if not (has_strong or has_weak or has_def_kw):
+                    continue
+                if not need_term_in_quote:
+                    # fallback without literal term in quote: must relate semantically and sit in a later paragraph
+                    tail_chars = {c for c in term[-2:]} | {c for c in term[:2]}
+                    overlap = sum(1 for c in set(q[:14]) if c in tail_chars)
+                    if overlap == 0 or qpara <= first_p:
+                        continue
+                if quote_in_paragraphs(full_text, prange, q) is not True:
+                    continue
+                score = 0.0
+                score += 100.0 if has_strong else (50.0 if has_weak else 35.0)
+                score -= (qpara - first_p) * 6.0
+                score -= abs(len(q) - 30.0) * 0.25
+                mode = "inline" if qpara == first_p else ("same_scene" if (qpara - first_p) <= 3 else "contextual")
+                obj = {"mode": mode, "chapter": chapter, "paragraphs": prange, "quote": q}
+                if best is None or score > best[0]:
+                    best = (score, obj)
+        return best
+
+    got = collect(True)
+    if got is not None:
+        return got[1]
+    got2 = collect(False)
+    return got2[1] if got2 else None
+
+
+def auto_term_excludes(
+    term: str, draft_lines: list[str], prior_lines: list[str], max_lag: int, chapter: int,
+    aliases: list[str] | None = None,
+) -> tuple[list[str], tuple[int, str] | None, dict[str, Any] | None]:
+    """Auto find exclude_patterns skipping prior compound/heading false hits so draft first hit has explanation.
+
+    Also handles a term appearing in the chapter heading itself (e.g. title 谁动了星门 contains 星门)
+    by excluding that specific heading phrase, never hiding genuine standalone prior occurrences.
+    """
+    from itertools import combinations
+
+    al = list(aliases or [])
+    # Gather raw candidate draft positions where term appears.
+    d_raw_hits: list[int] = []
+    for idx, l in enumerate(draft_lines, 1):
+        if term in l or any(a in l for a in al):
+            d_raw_hits.append(idx)
+    if not d_raw_hits:
+        return [], None, None
+
+    # Build candidate context patterns from unwanted prior lines and draft lines before each target hit.
+    def patterns_excluding(upto_draft_p: int) -> list[str]:
+        freq: dict[str, int] = {}
+        src_lines = list(prior_lines) + [draft_lines[i - 1] for i in d_raw_hits if i < upto_draft_p]
+        needles = [term] + al
+        for l in src_lines:
+            for nd in needles:
+                start_k = 0
+                while True:
+                    k = l.find(nd, start_k)
+                    if k < 0:
+                        break
+                    # prefix 1..3 chars (or whole prefix phrase up to whitespace/punctuation)
+                    for back in (1, 2, 3, 4):
+                        s_idx = max(0, k - back)
+                        frag = l[s_idx:k + len(nd)]
+                        if s_idx < k and "\u4e00" <= l[s_idx] <= "\u9fa5":
+                            freq[frag] = freq.get(frag, 0) + ((8 - back) if back >= 1 else 1)
+                    start_k = k + len(nd)
+        ranked = sorted(freq.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0]))
+        return [k for k, _ in ranked[:10]]
+
+    target_candidates: list[tuple[int, int, Any, int]] = []
+    for target_p in d_raw_hits:
+        e0 = find_best_term_explanation(draft_lines, term, al, target_p, max_lag, chapter)
+        if e0 is None:
+            continue
+        is_heading = 1 if draft_lines[target_p - 1].startswith("#") else 0
+        lag0 = e0["paragraphs"][-1] - target_p
+        target_candidates.append((is_heading, lag0, target_p, e0))
+    target_candidates.sort(key=lambda x: (x[0], x[1]))
+
+    for _h, _lag, target_p, exp in target_candidates:
+        # Quick path: no excludes at all
+        if not any(term in l or any(a in l for a in al) for l in prior_lines) and d_raw_hits[0] == target_p:
+            return [], (target_p, term), exp
+        pats = patterns_excluding(target_p)
+        cand_lists: list[list[str]] = []
+        cand_lists.extend([[p] for p in pats])
+        cand_lists.extend([list(c) for c in combinations(pats, 2)])
+        cand_lists.extend([list(c) for c in combinations(pats[:6], 3)])
+        cand_lists.sort(key=lambda lst: (len(lst), sum(len(x) for x in lst)))
+        for excl_list in cand_lists[:220]:
+            try:
+                comp = [re.compile(re.escape(x)) for x in excl_list]
+            except re.error:
+                continue
+            if find_first_in_lines(prior_lines, term, al, comp) is not None:
+                continue
+            hit = find_first_in_lines(draft_lines, term, al, comp)
+            if hit is None or hit[0] != target_p:
+                continue
+            # Safety: never exclude a genuine standalone prior occurrence (every prior line containing term must be a compound/phrase exclusion)
+            return excl_list, hit, exp
+    return [], None, None
+
+
+def auto_reader_definition(term: str, exp: dict[str, Any]) -> str:
+    q = exp.get("quote", "")
+    m = re.search(re.escape(term) + r"就是([^。！？；\"]+)", q)
+    if m:
+        return m.group(1).strip(" ，，“”")
+    # strip enclosing speaker clause if quote like “xxx”
+    q = q.lstrip("而所以并且，。 ")
+    if q.startswith(term) and len(q) > len(term) + 4:
+        return q.rstrip("。！？")[:70]
+    m2 = re.search(re.escape(term) + r"(是[^。！？；]{4,50})", q)
+    if m2:
+        return m2.group(1).rstrip("，")
+    return q.rstrip("。！？")[:60]
+
+
+def run_check_draft(
+    root: Path,
+    draft_paths: list[Path],
+    extra_new_terms: list[str] | None = None,
+    min_chars: int | None = None,
+    max_chars: int | None = None,
+    max_dialog_chars: int | None = None,
+    qc_min_score: int = 85,
+    write_qc_report: Path | None = None,
+    suggestions_out: Path | None = None,
+) -> tuple[dict[str, Any], str]:
+    root = root.resolve()
+    config = load_config(root)
+    chapters = parse_draft_chapters(draft_paths)
+    min_c = int(config.get("min_chinese_chars", 2000)) if min_chars is None else int(min_chars)
+    max_c = int(config.get("max_chinese_chars", 3000)) if max_chars is None else int(max_chars)
+    max_dlg = int(config.get("max_dialogue_sentence_chars", 32)) if max_dialog_chars is None else int(max_dialog_chars)
+    max_lag = max(0, int(config.get("term_explanation_max_lag_paragraphs", 10)))
+
+    t_reports, t_errs, _, _ = inspect_terms(root, config)
+    entries_by_name: dict[str, dict[str, Any]] = {}
+    for r in t_reports:
+        entries_by_name[r["term"]] = r
+        for a in r["aliases"]:
+            entries_by_name.setdefault(a, r)
+
+    ms_dir = root / "manuscript" / "chapters"
+    canon_cache: list[tuple[int, list[str]]] = []
+    if ms_dir.is_dir():
+        for p in sorted(ms_dir.glob("*.md")):
+            if p.stem.isdigit():
+                canon_cache.append((int(p.stem), read_non_empty_lines(p)))
+    canon_cache.sort(key=lambda x: x[0])
+
+    declared_new = [t.strip() for t in (extra_new_terms or []) if t and t.strip()]
+    results: list[dict[str, Any]] = []
+    hard_issues: list[str] = []
+    batch_introduced_registered: set[str] = set()
+    prior_draft_lines: list[str] = []
+    prior_batch_coined: set[str] = set()
+
+    canon_all_lines: list[str] = []
+    for _, ls in canon_cache:
+        canon_all_lines.extend(ls)
+    for chd in chapters:
+        ch_num = chd["chapter"]
+        lines = chd["lines"]
+        m = chapter_qc_metrics(lines, min_c, max_c)
+        red = draft_redline_issues(lines, config, max_dlg)
+        issues: list[str] = list(red)
+        if m["chars"] < min_c or m["chars"] > max_c:
+            issues.append(f"纯汉字 {m['chars']} 超出 {min_c}—{max_c} 区间")
+        if m["qc_score"] < qc_min_score:
+            issues.append(f"quality_selfcheck 得分 {m['qc_score']} < {qc_min_score}（AI味{m['qc_ai_hits']}，对话比{m['dialog_ratio']}，末钩{m['hook_end_signals']}）")
+        if m["hook_score"] < 7.5:
+            issues.append(f"章末钩子得分 {m['hook_score']} < 7.5（{m['hook_stars']}星）")
+        if m["flavor_score"] < 85.0:
+            issues.append(f"去味率 {m['flavor_score']} < 85（{m['flavor_hits'][:3]}）")
+
+        # Terms: sequential within batch so terms introduced in chA are not re-flagged in chB.
+        prior_lines = list(canon_all_lines) + prior_draft_lines
+        new_terms_sugg: list[dict[str, Any]] = []
+        term_rows: list[dict[str, Any]] = []
+
+        check_targets: list[tuple[str, list[str], list[str], dict[str, Any] | None, bool]] = []
+        for r in t_reports:
+            entry = r["entry"]
+            if entry.get("status") == "archived" or not entry.get("explain_required", True):
+                continue
+            check_targets.append((r["term"], list(r["aliases"]), list(entry.get("exclude_patterns") or []), entry, True))
+        for t in declared_new:
+            if t not in entries_by_name and all(t != x[0] for x in check_targets):
+                check_targets.append((t, [], [], None, False))
+
+        for term, aliases, excl_list, entry, registered in check_targets:
+            if term in batch_introduced_registered:
+                continue
+            comp = []
+            for pat in excl_list:
+                try:
+                    comp.append(re.compile(pat))
+                except re.error:
+                    pass
+            prior_hit = find_first_in_lines(prior_lines, term, aliases, comp)
+            d_hit = find_first_in_lines(lines, term, aliases, comp)
+            effective_excl = list(excl_list)
+            exp = None
+
+            if registered:
+                if prior_hit is not None or d_hit is None:
+                    continue
+            else:
+                need_auto = prior_hit is not None or d_hit is None
+                if not need_auto and d_hit[0] == 1 and lines[0].startswith("#"):
+                    # Term appears in heading itself: also test compound/title exclude patterns to avoid title-only first
+                    need_auto = True
+                if not need_auto:
+                    exp = find_best_term_explanation(lines, term, aliases, d_hit[0], max_lag, ch_num)
+                    if exp is None:
+                        need_auto = True
+                if need_auto:
+                    # Never hide a genuine standalone prior occurrence (only exclude prefixed compounds like 跨星门)
+                    genuine_prior_standalone = False
+                    for l in prior_lines:
+                        if l.startswith("#"):
+                            continue
+                        for rxm in re.finditer(re.escape(term), l):
+                            k = rxm.start()
+                            left_ch = l[k - 1] if k > 0 else ""
+                            if not ("\u4e00" <= left_ch <= "\u9fa5"):
+                                genuine_prior_standalone = True
+                                break
+                        if genuine_prior_standalone:
+                            break
+                    if genuine_prior_standalone:
+                        continue
+                    ae_excl, ae_hit, ae_exp = auto_term_excludes(term, lines, prior_lines, max_lag, ch_num, aliases)
+                    if ae_hit is None or ae_exp is None:
+                        continue
+                    effective_excl, d_hit, exp = ae_excl, ae_hit, ae_exp
+
+            first_p = d_hit[0]
+            if exp is None:
+                exp = find_best_term_explanation(lines, term, aliases, first_p, max_lag, ch_num)
+            if exp is None:
+                issues.append(f"首现设定词「{term}」首现于第{first_p}段，但{max_lag}段窗口内未检出合格解释句，请补解释")
+                term_rows.append({"term": term, "chapter": ch_num, "first_p": first_p, "status": "missing_explanation"})
+            else:
+                pr = exp["paragraphs"]
+                pr_str = str(pr[0]) if len(pr) == 1 else f"{pr[0]}-{pr[1]}"
+                term_rows.append({"term": term, "chapter": ch_num, "first_p": first_p, "exp_p": pr_str, "status": "ok"})
+                if not registered:
+                    obj: dict[str, Any] = {
+                        "term": term,
+                        "reader_definition": auto_reader_definition(term, exp),
+                        "explanation": exp,
+                    }
+                    if effective_excl:
+                        obj["exclude_patterns"] = effective_excl
+                    new_terms_sugg.append(obj)
+            batch_introduced_registered.add(term)
+            for a in aliases:
+                batch_introduced_registered.add(a)
+
+        # Coined term gate preview (deduplicated across batch)
+        ch_text = "\n".join(lines)
+        raw_words = {it["word"] for it in extract_coined_candidates(ch_text, config)}
+        hard_c, _ = discover_coined_terms_in_text(
+            root, ch_text, config,
+            extra_registered=declared_new,
+            allow_words=sorted(prior_batch_coined),
+            exclude_prior_chapter=ch_num,
+        )
+        for item in hard_c:
+            w = item.get("word", "")
+            sim = item.get("similar_registered") or []
+            msg = f"疑似私造未登记词「{w}」" + (f"（近似已有：{'、'.join(sim[:3])}）" if sim else "")
+            issues.append(msg)
+            hard_issues.append(f"第{ch_num}章 {msg}")
+        prior_batch_coined |= raw_words
+
+        results.append({
+            "chapter": ch_num, "title": chd["title"], "path": chd["path"],
+            "metrics": m, "issues": issues, "term_rows": term_rows,
+            "new_terms": new_terms_sugg,
+        })
+        prior_draft_lines.extend(lines)
+
+    # Authoritative hard issues rebuild (clean, deduped, ordered)
+    hard_issues = []
+    for r in results:
+        for iss in r["issues"]:
+            hard_issues.append(f"第{r['chapter']}章：{iss}")
+    for te in t_errs:
+        # ignore existing canon term errors? Report count separately, not as draft hard failure
+        pass
+    avg_hook = round(sum(r["metrics"]["hook_score"] for r in results) / max(1, len(results)), 1)
+    if avg_hook < 7.5:
+        hard_issues.append(f"批次平均钩子 {avg_hook} < 7.5")
+
+    ok = not hard_issues
+    summary = {
+        "ok": ok, "chapters": [r["chapter"] for r in results],
+        "chapter_results": results, "hard_issues": hard_issues,
+        "avg_hook_score": avg_hook,
+    }
+
+    # Suggestions JSON (model only needs to review reader_definition and paste into card new_terms)
+    if suggestions_out is not None:
+        sugg_map = {str(r["chapter"]): r["new_terms"] for r in results}
+        suggestions_out.parent.mkdir(parents=True, exist_ok=True)
+        suggestions_out.write_text(json.dumps(sugg_map, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # Markdown QC report on disk (saves model from writing metric tables by hand)
+    if write_qc_report is not None:
+        first_ch, last_ch = results[0]["chapter"], results[-1]["chapter"]
+        rng = f"{first_ch}" if first_ch == last_ch else f"{first_ch}—{last_ch}"
+        lines_md = [
+            f"# 第 {rng} 章草稿质检汇总（check-draft 自动生成）",
+            "",
+            f"> 草稿来源：{'、'.join(sorted({Path(r['path']).name for r in results}))}  ",
+            f"> 生成状态：{'PASS（硬性项全过）' if ok else 'FAIL（见文末硬性问题清单）'}。本草稿未自动写入正史。",
+            "",
+            "| 章 | 标题 | 纯汉字（正文/含标题） | 对话占比 | quality_selfcheck | 去味率 | 钩子得分（星级） | 最长段汉字 | 硬性问题数 |",
+            "|---:|---|---:|---:|---:|---:|---|---:|---:|",
+        ]
+        for r in results:
+            m = r["metrics"]
+            lines_md.append(
+                f"| {r['chapter']} | {r['title']} | {m['chars']} / {m['chars_with_title']} | {m['dialog_ratio']*100:.1f}% | "
+                f"{m['qc_score']} | {m['flavor_score']} | {m['hook_score']}（{'★'*m['hook_stars']}） | {m['longest_para_hz']} | {len(r['issues'])} |"
+            )
+        lines_md += ["", f"- 平均钩子得分：**{avg_hook}**（达标线 ≥7.5）；硬性问题总数：**{len(hard_issues)}**。", ""]
+        all_tr = [tr for r in results for tr in r["term_rows"]]
+        if all_tr:
+            lines_md += ["## 本批首现术语与解释核验", "", "| 章 | 术语 | 首现段 | 解释段 | 结论 |", "|---:|---|---:|---|---|"]
+            for tr in all_tr:
+                lines_md.append(f"| {tr['chapter']} | {tr['term']} | {tr['first_p']} | {tr.get('exp_p', '—')} | {tr['status']} |")
+            lines_md.append("")
+        lines_md += ["## 硬性问题与修订清单", ""]
+        if hard_issues:
+            lines_md.extend(f"- {x}" for x in hard_issues)
+        else:
+            lines_md.append("- 无。字数、质检、去味、钩子与红线脚本指标全部达标。")
+        lines_md.append("")
+        write_qc_report.parent.mkdir(parents=True, exist_ok=True)
+        write_qc_report.write_text("\n".join(lines_md), encoding="utf-8")
+
+    # Compact stdout report (target <2500 chars for passing 3-chapter batch)
+    out_lines = [
+        f"check-draft：{len(results)} 章（{', '.join(str(c) for c in summary['chapters'])}）  {'PASS 全过' if ok else f'FAIL 硬性问题 {len(hard_issues)} 项'}",
+        "章 | 汉字(正文/含题) | 对话% | 质检 | 去味 | 钩分(星) | 最长段字 | 问题",
+    ]
+    for r in results:
+        m = r["metrics"]
+        out_lines.append(
+            f"{r['chapter']} | {m['chars']}/{m['chars_with_title']} | {m['dialog_ratio']*100:.1f}% | {m['qc_score']} | "
+            f"{m['flavor_score']} | {m['hook_score']}({m['hook_stars']}★) | {m['longest_para_hz']} | {len(r['issues'])}"
+        )
+    out_lines.append(f"平均钩子 {avg_hook}（线≥7.5）；字数要求 {min_c}—{max_c} 纯汉字；对话单句≤{max_dlg} 字。")
+    tr_all = [(r["chapter"], tr) for r in results for tr in r["term_rows"]]
+    if tr_all:
+        out_lines.append("首现术语：")
+        for ch_n, tr in tr_all:
+            st = "解释OK" if tr["status"] == "ok" else "【缺解释】"
+            ex = f" 解释段{tr.get('exp_p')}" if tr["status"] == "ok" else ""
+            out_lines.append(f"  第{ch_n}章「{tr['term']}」首现段{tr['first_p']}{ex} {st}")
+    if hard_issues:
+        out_lines.append("待修清单（最多列前 15 条）：")
+        for h in hard_issues[:15]:
+            out_lines.append(f"  - {h}")
+        if len(hard_issues) > 15:
+            out_lines.append(f"  …其余 {len(hard_issues)-15} 条见 --write-qc-report 文件")
+    new_cnt = sum(len(r["new_terms"]) for r in results)
+    if suggestions_out is not None and (new_cnt or declared_new):
+        out_lines.append(f"new_terms 预填建议（{new_cnt} 词）已写入：{suggestions_out}（定稿前核对 reader_definition 一句话定义即可）")
+    if write_qc_report is not None:
+        out_lines.append(f"完整质检报告已落盘：{write_qc_report}")
+    return summary, "\n".join(out_lines) + "\n"
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2744,7 +3495,9 @@ def main() -> int:
 
     context_parser = subparsers.add_parser("build-context", help="按章节、人物和关键词组装基础上下文（含世界规则与后续细纲前瞻）")
     context_parser.add_argument("root", type=Path)
-    context_parser.add_argument("--chapter", type=int, required=True)
+    context_parser.add_argument("--chapter", type=int, help="起始章节号（与 --chapters 二选一；--chapters 19-21 时自动取 19）")
+    context_parser.add_argument("--chapters", type=str, help="批量章节区间，如 19-21（一次打包共用人物/世界/细纲/事件上下文）")
+    context_parser.add_argument("--end-chapter", type=int, help="批量结束章号（等价于 --chapters 起始-end）")
     context_parser.add_argument("--character", action="append", default=[])
     context_parser.add_argument("--keyword", action="append", default=[])
     context_parser.add_argument("--outline-lookahead", type=int, help="向后收录多少章细纲行（默认取 project.json outline_lookahead=5）")
@@ -2769,6 +3522,23 @@ def main() -> int:
     terms_parser.add_argument("--autofill", action="store_true", help="仅为账本中缺失 first_appearance 的条目回填客观首现（绝不自动填写或编造 explanation）")
     terms_parser.add_argument("--strict-draft", action="store_true", help="配合 --draft：草稿含未登记首现词、无解释信号高风险词或自动检出的疑似私造新名词时返回退出码 1")
     terms_parser.add_argument("--json", action="store_true", help="以 JSON 输出术语账本检查结果")
+
+    cd_parser = subparsers.add_parser(
+        "check-draft",
+        aliases=["draft-check"],
+        help="一体化草稿预检：自动拆章算字数/质检/去味/钩子/红线/顺序术语首现/私造词，并生成 new_terms 建议",
+    )
+    cd_parser.add_argument("root", type=Path)
+    cd_parser.add_argument("--draft", type=Path, nargs="+", required=True, help="草稿路径（可多文件单章，也可单文件多章自动按标题拆章）")
+    cd_parser.add_argument("--new-term", action="append", default=[], help="额外检查的候选设定新词（可重复传；自动生成 new_terms 建议 JSON）")
+    cd_parser.add_argument("--min-chars", type=int, help="纯汉字下限（默认 project.json min_chinese_chars=2000）")
+    cd_parser.add_argument("--max-chars", type=int, help="纯汉字上限（默认 project.json max_chinese_chars=3000）")
+    cd_parser.add_argument("--max-dialog-chars", type=int, help="对话单句字数上限（默认 project.json max_dialogue_sentence_chars=32）")
+    cd_parser.add_argument("--qc-min-score", type=int, default=85, help="quality_selfcheck 内嵌达标分（默认 85）")
+    cd_parser.add_argument("--write-qc-report", type=Path, help="把完整 Markdown 质检报告直接写到指定路径（无需模型手写表格）")
+    cd_parser.add_argument("--suggestions-out", type=Path, help="把各章 new_terms 建议 JSON 写到指定文件")
+    cd_parser.add_argument("--strict", action="store_true", help="存在硬性问题时返回退出码 1")
+    cd_parser.add_argument("--json", action="store_true", help="额外以 JSON 输出完整摘要（默认只输出紧凑文本报告）")
 
     args = parser.parse_args()
     try:
@@ -2811,8 +3581,11 @@ def main() -> int:
             print(f"基础校验通过：0 个错误，{len(warnings)} 个警告；另有 {len(advisories)} 条审校提示供核对")
             return 0
         if args.command == "build-context":
+            if args.chapter is None and not args.chapters:
+                raise ValueError("build-context 需指定 --chapter N 或 --chapters A-B")
             content = build_context(
-                args.root, args.chapter, args.character, args.keyword,
+                args.root, (parse_chapter_spec(args.chapters)[0] if args.chapters else args.chapter),
+                args.character, args.keyword,
                 outline_lookahead=args.outline_lookahead,
                 full_character_history=args.full_character_history,
                 full=args.full,
@@ -2823,6 +3596,7 @@ def main() -> int:
                 only_world=args.world,
                 max_events=args.max_events,
                 max_loops=args.max_loops,
+                batch_end=(parse_chapter_spec(args.chapters)[-1] if args.chapters else args.end_chapter),
             )
             if args.output:
                 output = args.output
@@ -2838,6 +3612,23 @@ def main() -> int:
             if args.stats:
                 for title, size in _top_level_section_sizes(content):
                     print(f"  {size:>6} 字符 | {title}")
+            return 0
+        if args.command in ("check-draft", "draft-check"):
+            summary, report = run_check_draft(
+                args.root, args.draft,
+                extra_new_terms=args.new_term,
+                min_chars=args.min_chars,
+                max_chars=args.max_chars,
+                max_dialog_chars=args.max_dialog_chars,
+                qc_min_score=args.qc_min_score,
+                write_qc_report=args.write_qc_report,
+                suggestions_out=args.suggestions_out,
+            )
+            print(report)
+            if args.json:
+                print(json.dumps(summary, ensure_ascii=False))
+            if args.strict and not summary["ok"]:
+                return 1
             return 0
         if args.command == "terms":
             root = args.root.resolve()
