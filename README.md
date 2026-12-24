@@ -1,8 +1,8 @@
 # Fiction Memory Management
 
-一个用于长篇小说创作的 WorkBuddy Skill：以定稿正文为事实源，通过分层摘要、结构化账本、场景检索和原文引文校验，降低多章节创作中的遗忘、状态冲突与“虚构既有情节”。
+一个用于长篇小说创作的 Skill：以定稿正文为事实源，通过分层摘要、结构化账本、场景检索和原文引文校验，降低多章节创作中的遗忘、状态冲突与“虚构既有情节”。
 
-**English summary:** A WorkBuddy skill for continuity-aware, long-form fiction writing with evidence-backed memory, structured story state, and chapter-specific context assembly.
+**English summary:** A skill for continuity-aware, long-form fiction writing with evidence-backed memory, structured story state, and chapter-specific context assembly.
 
 仓库名为 `fiction-memory-management`，安装后的 Skill 名称为 `long-novel-memory`。
 
