@@ -23,6 +23,7 @@ agent_created: true
 9. **区分“埋设事实”与“拟定真相”**：伏笔条目上的 `fact_status: canon_text` 只代表“正文里发生了埋设这一幕”，不代表 `true_meaning` 已经是正史事实！`true_meaning` 必须另看 `truth_status`：默认 `planned`（模型/大纲拟定的解释，禁止当已发生事实写进正文或角色认知），只有正文已明确揭示或作者明确确认后才改 `canon_text` / `author_setting`。
 10. **细纲状态不背书细节**：逐章细纲标了 `canon_text` 的那一行**只是索引**，其中的伏笔栏/解读栏若写了正文没有的解释仍属错误记录；正史事实只以正文原文为准。定稿新章后必须顺手核对**后续 3—5 章 `planned` 行**是否被本章新增细节（赛程、赛制、伤病、位置、知情范围）冲撞。
 11. **作者懂 ≠ 读者懂（新名词首现解释铁律）**：`memory/world/` 设定文档里有的名词，模型写作时早就知道，但**读者只在正史正文里第一次见**。凡设定性名词（能量/力量来源如星元、星赐、星兽、境界如淬体境/破限、特殊器物、机构制度、历法单位、赛事名等），在正史中**第一次出现**时，必须检查正文前文是否已经向读者解释过；前文没有，就**必须在首现同段或紧接着的少量段落内**用自然叙述、对白问答或动作展示让读者明白“它是什么、干什么用或有什么代价”（不必是百科段落，一两句人话即可）。**隔章才解释、十几段后才解释、或只把词扔出来让读者猜，一律视为不合格**。只有**作者本人明确同意**才可延后解释（`deferred` 并写 `explain_by_chapter` 期限）；模型严禁自行把 `author_approved` 填成 `true`。
+12. **严禁临场私造“无设定出处”的新名词（防“淬体液”式顺手发明）**：模型写作时极易写出一个听起来很合理、但设定里根本没有的东西（如设定只有“淬体剂”，正文顺手写成“淬体液”）。这种词**不在 `terms.jsonl`、不在世界观候选词集、模型也往往不会主动写进 `new_terms`**。因此脚本内置了**未登录新词自动发现硬闸**（`coined_term_gate` 默认 `"error"`）：不依赖设定加粗、不依赖模型主动申报，直接从本章正文用“高纯度设定类别后缀字（液/剂/丹/膏/丸/粉/浆/髓/晶/胶/符/诀/甲/铠）+ 命名句式（名叫/叫做/称为…）”自动捞出候选词，再与“**先前章节正史正文、设定语料（`memory/world/`、`outlines/`、项目根目录 `.md`）、`terms.jsonl`（含本章卡 `new_terms`）**”比对；三者都无记录的，在 `promote` 时**直接报错并回滚全部写入**。正确出路只有三条：①确为设定新物——先补进设定文档与 `terms.jsonl`（或写入本章卡 `new_terms` 对象），并在正文首现处给读者解释；②本想用设定已有词（如误写“淬体液”其实设定叫“淬体剂”）——按报错给出的“近似已有”提示改回原词；③普通日用品/非设定词——**经作者知情确认后**加入 `project.json` 的 `term_discovery_ignore`（长期豁免），或在作者同意下用 `promote --allow-coined-terms 词`（仅本次豁免并打印日志）。**模型严禁为了通过校验擅自把真设定名词塞进 `term_discovery_ignore` 或用 `--allow-coined-terms` 绕过解释。**
 
 ## 选择任务路径
 
@@ -126,7 +127,7 @@ python scripts/novel_memory.py validate <小说项目根目录>
 python scripts/novel_memory.py promote <小说项目根目录> --card drafts/card_0181.json --chapter-file drafts/ch181.md --update-outline
 ```
 
-`promote` 会在一个事务里写入正文、章节卡、`events.jsonl`（替换本章旧记录而非重复追加）、`terms.jsonl`（合并本章 `new_terms`）并翻转细纲状态；若覆盖已有正史会先把旧版备份到 `manuscript/revisions/`。**若出场角色 `last_appearance` 仍小于本章号、`new_terms` 未在账本登记、或入账后 `validate` 报错（含本章首次用到的已登记术语无合格首现解释），它会自动回滚全部改动**（确为纯路人章可加 `--allow-unupdated-characters`，但须人工确认）。入账后可用 `python scripts/novel_memory.py terms <root> --autofill` 补齐账本中缺失的客观 `first_appearance`（脚本只填客观首现，绝不代填 `explanation`）。
+`promote` 会在一个事务里写入正文、章节卡、`events.jsonl`（替换本章旧记录而非重复追加）、`terms.jsonl`（合并本章 `new_terms`）并翻转细纲状态；若覆盖已有正史会先把旧版备份到 `manuscript/revisions/`。**若出场角色 `last_appearance` 仍小于本章号、`new_terms` 未在账本登记、本章出现疑似私造未登记新名词（`coined_term_gate` 为 `error`/`error_everywhere` 且未显式豁免）、或入账后 `validate` 报错（含本章首次用到的已登记术语无合格首现解释），它会自动回滚全部改动**（确为纯路人章可加 `--allow-unupdated-characters`，但须人工确认）。入账后可用 `python scripts/novel_memory.py terms <root> --autofill` 补齐账本中缺失的客观 `first_appearance`（脚本只填客观首现，绝不代填 `explanation`）。
 
 4. 入账后立即完成剩余闭环，缺一不可：
    - 检查 `state/` 状态快照是否需要按项目节奏更新（最新快照的 `pending_loops` 不得再列已闭合伏笔）；

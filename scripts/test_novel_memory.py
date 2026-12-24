@@ -2,6 +2,9 @@
 """Integration tests for novel_memory.py using only the standard library."""
 
 from __future__ import annotations
+import io
+import contextlib
+from unittest import mock
 
 import json
 import tempfile
@@ -914,6 +917,162 @@ class NovelMemoryTests(unittest.TestCase):
         self.assertIn("max_context_chars", cfg)
         self.assertGreater(cfg["max_context_chars"], 0)
         self.assertIn("recent_tail_chars", cfg)
+
+
+class CoinedTermGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "novel"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _prepare_coined_ch2(self, body_paras: list[str], extra_new_terms=None) -> tuple[Path, Path]:
+        novel_memory.init_project(self.root)
+        ms1 = self.root / "manuscript" / "chapters" / "000001.md"
+        ms1.write_text("# 第一章　起点\n\n他喝下一口清水，推开门走到街上。\n", encoding="utf-8")
+        novel_memory.write_json(self.root / "memory" / "chapter_cards" / "000001.json", {
+            "chapter": 1, "title": "起点", "summary": "起点", "status": "canon_text",
+            "participants": [], "events": [], "state_changes": [], "knowledge_changes": [],
+            "foreshadowing_changes": [], "open_questions": [],
+        })
+        char_dir = self.root / "memory" / "characters"
+        novel_memory.write_json(char_dir / "CH-0001.json", {
+            "id": "CH-0001", "name": "楚不见", "aliases": [], "status": "alive",
+            "profile": {}, "first_appearance": 1, "last_appearance": 2,
+            "current_state": {}, "state_history": [], "relationships": [],
+            "knowledge": [], "unresolved_ties": [],
+            "source_refs": [{"type": "canon_text", "chapter": 1, "path": "manuscript/chapters/000001.md"}],
+        })
+        draft = self.root / "drafts" / "ch2.md"
+        body = ["# 第二章　试药"] + body_paras + ["关键引文2号在此。"]
+        draft.write_text("\n\n".join(body) + "\n", encoding="utf-8")
+        # non-empty lines: 1 title, 2 first para, 3 second para, 4 quote para
+        ev2 = {
+            "id": "EV-000002-01", "status": "canon_text", "fact": "楚不见测试新物",
+            "participants": ["CH-0001"],
+            "source": {"chapter": 2, "path": "manuscript/chapters/000002.md", "paragraphs": [len(body)], "quote": "关键引文2号在此。"},
+        }
+        card = {
+            "chapter": 2, "title": "试药", "summary": "第二章摘要", "status": "canon_text",
+            "participants": ["CH-0001"], "events": [ev2], "state_changes": [],
+            "knowledge_changes": [], "foreshadowing_changes": [], "open_questions": [],
+            "new_terms": extra_new_terms or [],
+        }
+        card_p = self.root / "drafts" / "card2.json"
+        novel_memory.write_json(card_p, card)
+        return draft, card_p
+
+    def test_promote_blocks_unregistered_coined_noun_and_rolls_back(self) -> None:
+        draft, card_p = self._prepare_coined_ch2([
+            "他从兜里摸出一瓶淬体液，仰头灌了下去。",
+            "他咂了咂嘴，觉得味道还行。",
+        ])
+        (self.root / "memory" / "world" / "武学.md").write_text("淬体境与淬体剂是基础修炼概念。", encoding="utf-8")
+        events_before = (self.root / "memory" / "events.jsonl").read_text(encoding="utf-8")
+        terms_before = (self.root / "memory" / "terms.jsonl").read_text(encoding="utf-8")
+
+        with self.assertRaises(ValueError) as ctx:
+            novel_memory.promote_chapter(self.root, card_p, draft)
+        msg = str(ctx.exception)
+        self.assertIn("淬体液", msg)
+        self.assertIn("已回滚", msg)
+        self.assertIn("淬体剂", msg)  # similar existing term hint from world doc
+        self.assertFalse(novel_memory.chapter_path(self.root, 2).exists())
+        self.assertFalse((self.root / "memory" / "chapter_cards" / "000002.json").exists())
+        self.assertEqual(events_before, (self.root / "memory" / "events.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(terms_before, (self.root / "memory" / "terms.jsonl").read_text(encoding="utf-8"))
+
+    def test_promote_coined_gate_escape_paths(self) -> None:
+        # Path 1: ignore list with author confirmation
+        draft, card_p = self._prepare_coined_ch2(["他喝下一瓶淬体液解渴。"])
+        pj = self.root / "memory" / "project.json"
+        cfg = json.loads(pj.read_text(encoding="utf-8"))
+        cfg["term_discovery_ignore"] = ["淬体液"]
+        pj.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        novel_memory.promote_chapter(self.root, card_p, draft)
+        self.assertTrue(novel_memory.chapter_path(self.root, 2).exists())
+
+    def test_promote_coined_gate_allow_flag_and_warn_mode(self) -> None:
+        draft, card_p = self._prepare_coined_ch2(["他喝下一瓶淬体液解渴。"])
+        novel_memory.promote_chapter(self.root, card_p, draft, allow_coined_terms=["淬体液"])
+        self.assertTrue(novel_memory.chapter_path(self.root, 2).exists())
+
+        # Fresh ch3 with warn mode
+        char_p = self.root / "memory" / "characters" / "CH-0001.json"
+        ch = json.loads(char_p.read_text(encoding="utf-8"))
+        ch["last_appearance"] = 3
+        novel_memory.write_json(char_p, ch)
+        c2 = json.loads((self.root / "memory" / "chapter_cards" / "000002.json").read_text(encoding="utf-8"))
+        c2["chapter"] = 3
+        c2["events"][0]["id"] = "EV-000003-01"
+        c2["events"][0]["source"]["chapter"] = 3
+        c2["events"][0]["source"]["path"] = "manuscript/chapters/000003.md"
+        c3_card = self.root / "drafts" / "card3.json"
+        novel_memory.write_json(c3_card, c2)
+        d3 = self.root / "drafts" / "ch3.md"
+        d3.write_text("# 第三章　再试\n\n他又灌了一盒聚灵膏。\n\n关键引文2号在此。\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            novel_memory.promote_chapter(self.root, c3_card, d3)
+        cfg = json.loads((self.root / "memory" / "project.json").read_text(encoding="utf-8"))
+        cfg["coined_term_gate"] = "warn"
+        (self.root / "memory" / "project.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        novel_memory.promote_chapter(self.root, c3_card, d3)
+        self.assertTrue(novel_memory.chapter_path(self.root, 3).exists())
+
+    def test_promote_coined_via_card_new_terms_with_real_explanation(self) -> None:
+        draft, card_p = self._prepare_coined_ch2(
+            ["他喝下一瓶淬体液，只觉一股暖流散开。", "淬体液专门用来辅助淬体。"],
+            extra_new_terms=[{
+                "term": "淬体液", "reader_definition": "一种帮助淬体修炼的低级药剂",
+                "explanation": {"mode": "same_scene", "chapter": 2, "paragraphs": [3], "quote": "淬体液专门用来辅助淬体。"},
+            }],
+        )
+        novel_memory.promote_chapter(self.root, card_p, draft)
+        self.assertTrue(novel_memory.chapter_path(self.root, 2).exists())
+        self.assertIn("淬体液", (self.root / "memory" / "terms.jsonl").read_text(encoding="utf-8"))
+
+    def test_draft_cli_auto_detects_coined_without_term_flag(self) -> None:
+        self._prepare_coined_ch2(["他喝了一口清水。"])
+        draft = self.root / "drafts" / "d19.md"
+        draft.write_text("# 第十九章　新物\n\n他摸出一瓶淬体液，又听说这把兵器名叫破空梭。\n", encoding="utf-8")
+        def run_cli(*args):
+            buf = io.StringIO()
+            with mock.patch("sys.argv", ["novel_memory.py", *args]), contextlib.redirect_stdout(buf):
+                rc = novel_memory.main()
+            return type("R", (), {"returncode": rc, "stdout": buf.getvalue(), "stderr": ""})()
+
+        r1 = run_cli("terms", str(self.root), "--draft", str(draft))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("淬体液", r1.stdout)
+        self.assertIn("破空梭", r1.stdout)
+        self.assertIn("自动检出疑似未登记私造新名词", r1.stdout)
+        r2 = run_cli("terms", str(self.root), "--draft", str(draft), "--strict-draft")
+        self.assertEqual(r2.returncode, 1, r2.stdout)
+
+    def test_validate_full_canon_coined_points_to_first_intro_chapter(self) -> None:
+        self._prepare_coined_ch2(["他喝了一口清水。"])
+        novel_memory.promote_chapter(self.root, self.root / "drafts" / "card2.json", self.root / "drafts" / "ch2.md")
+        # ch2 and ch3 both mention 玄冰晶, neither in setting/terms -> must flag chapter 2 as introducer
+        (self.root / "manuscript" / "chapters" / "000002.md").write_text("# 第二章　晶\n\n她掌心凝出玄冰晶。\n", encoding="utf-8")
+        (self.root / "manuscript" / "chapters" / "000003.md").write_text("# 第三章　晶\n\n玄冰晶又亮了一下。\n", encoding="utf-8")
+        _, warns = novel_memory.validate_project(self.root)
+        coined_warns = [w for w in warns if "玄冰晶" in w and "首现引入于第2章" in w]
+        self.assertTrue(coined_warns, warns)
+        self.assertFalse(any("玄冰晶" in w and "首现引入于第3章" in w for w in warns))
+
+        cfg = json.loads((self.root / "memory" / "project.json").read_text(encoding="utf-8"))
+        cfg["coined_term_gate"] = "error_everywhere"
+        (self.root / "memory" / "project.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        errs, _ = novel_memory.validate_project(self.root)
+        self.assertTrue(any("玄冰晶" in e and "首现引入于第2章" in e for e in errs), errs)
+
+    def test_extractor_suffix_config_and_generic_precision(self) -> None:
+        cands = novel_memory.extract_coined_candidates("干粉灭火器喷出白雾，他说听口令，地面碎石乱蹦。")
+        self.assertEqual(cands, [])
+        # custom suffix for extra weapon category
+        cands2 = novel_memory.extract_coined_candidates("他掷出破空梭。", {"coined_term_extra_suffixes": ["梭"]})
+        self.assertIn("破空梭", [c["word"] for c in cands2])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+from collections import Counter
 from typing import Any, Iterable
 
 
@@ -33,7 +34,12 @@ DEFAULT_CONFIG = {
     "max_context_characters": 6,
     "summary_max_chars": 2000,
     "world_section_budget_chars": 1800,
-    "max_world_total_chars": 5200,
+    "term_candidate_stopwords": [],
+    "coined_term_gate": "error",
+    "coined_term_extra_suffixes": [],
+    "term_discovery_extra_cut_chars": [],
+    "term_discovery_ignore": [],
+    "term_discovery_extra_generic_stop": [],
 }
 
 TERM_MODES = {
@@ -516,7 +522,295 @@ def validate_project(root: Path) -> tuple[list[str], list[str]]:
     errors.extend(term_errors)
     warnings.extend(cand_warnings)
 
+    coined_gate = str(config.get("coined_term_gate", "error"))
+    if coined_gate != "off" and manuscript_numbers:
+        # Audit each chapter's first-appearance candidates against PRIOR chapters only (so multi-chapter coinages still get caught).
+        hard_all: list[str] = []
+        for ch in sorted(manuscript_numbers):
+            cp = chapter_path(root, ch, config)
+            if not cp.is_file():
+                continue
+            hard_ch, _ = discover_coined_terms_in_text(
+                root, read_text(cp), config, exclude_prior_chapter=ch
+            )
+            for it in hard_ch:
+                ex_line = it["examples"][0][1][:45] if it["examples"] else ""
+                hard_all.append(
+                    f"疑似私造/未登记新名词「{it['word']}」（首现引入于第{ch}章第{it['first_para']}段，设定文档与先前正史均无记录；例句：{ex_line}…）"
+                )
+        if hard_all:
+            if coined_gate == "error_everywhere":
+                errors.extend("【未登记新名词硬校验】" + m for m in hard_all)
+            else:
+                for m in hard_all:
+                    warnings.append(m + "（新章定稿 promote 默认会硬拦截此类词；请补 terms.jsonl 与正文解释、补入设定文档，或经作者确认后加入 project.json term_discovery_ignore）")
+
     return errors, warnings
+
+
+DEFAULT_COINED_SUFFIXES = (
+    "液", "剂", "丹", "膏", "丸", "粉", "浆", "髓",
+    "晶", "胶", "符", "诀", "甲", "铠",
+)
+_COINED_BOUNDARY_CHARS = set(
+    "的了着过你我他她它们这那哪一些几每各半全也都又再还很更不没无未曾已将要能会要去来在是有和跟同与或"
+    "把被让叫从向往到给对按依靠凭用拿抓握攥喝吞服吃灌递塞掏摸取买卖换借还分倒装盛推拉拽抬扛背抱"
+    "踢打砸撞劈砍刺射扔抛甩飞冲跑跳走奔站坐躺趴蹲跪低仰转回偏侧斜正竖"
+    "瓶支管盒包袋箱块枚颗粒滴杯壶桶罐条根张片件套餐双副只头匹尾群批堆叠"
+    "上下里外中前后旁边内间处边点一二三四五六七八九十百千万第号炉锅碗瓢盆勺扎捆摞针就出租掷种"
+)
+_COINED_STRIP_LEFT_CHARS = set("涂蘸抹擦敷")
+_COINED_BAD_FIRST_CHARS = set("级性质类型量率度感值态")
+_COINED_RIGHT_VERB_CHARS = set(
+    "住下起来开入化散完尽掉成了着过中里时后前把被给向到和与或同稳运转发挥爆冲轰击伤杀死灭护防守攻防"
+)
+_COINED_GENERIC_STOP = {
+    "液体", "血液", "汗液", "眼泪", "药水", "溶液", "药剂", "丹药", "弹药", "干粉",
+    "晶石", "晶体", "水晶", "味精", "花粉", "面粉", "粉末", "脂粉", "米粉", "奶粉",
+    "糖浆", "血浆", "脑浆", "岩髓", "精髓", "骨髓", "符纸", "音符", "口诀", "秘诀",
+    "膏药", "药膏", "药丸", "泥丸", "丹田", "膏肓", "脂膏", "民脂", "胶着", "胶泥",
+    "胶布", "胶囊",
+}
+_COINED_NAME_RES = (
+    re.compile(r"(?:名叫|叫做|称作|称为|称之为|谓之|俗称|代号是|代号叫|命名为)[“「]?([\u4e00-\u9fff]{2,8})"),
+)
+
+
+def collect_setting_corpus(root: Path) -> str:
+    """Text of setting sources where a coined noun already having basis is considered grounded."""
+    parts: list[str] = []
+    for sub in ("memory/world", "outlines"):
+        d = root / sub
+        if d.is_dir():
+            for p in sorted(d.rglob("*.md")):
+                try:
+                    parts.append(read_text(p))
+                except OSError:
+                    continue
+    for p in sorted(root.glob("*.md")):
+        try:
+            parts.append(read_text(p))
+        except OSError:
+            continue
+    return "\n".join(parts)
+
+
+def extract_coined_candidates(text: str, config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Discover unknown proper-noun candidates from prose without jieba or external models.
+
+    Uses conservative boundary splitting + high-purity coined-noun suffixes + explicit naming clauses.
+    Designed for high precision on setting nouns (e.g. 淬体液, 筑基丹, 太虚诀, 聚灵符, 破空梭).
+    """
+    config = config or {}
+    suffix_set = set(DEFAULT_COINED_SUFFIXES)
+    for x in config.get("coined_term_suffixes") or []:
+        if isinstance(x, str) and len(x) == 1:
+            suffix_set.add(x)
+    for x in config.get("coined_term_extra_suffixes") or []:
+        if isinstance(x, str) and len(x) == 1:
+            suffix_set.add(x)
+    boundary = set(_COINED_BOUNDARY_CHARS)
+    for c in config.get("term_discovery_extra_cut_chars") or []:
+        if isinstance(c, str):
+            boundary.update(c)
+    boundary_re = re.compile("[" + re.escape("".join(sorted(boundary))) + "]")
+    seg_re = re.compile(r"[，。！？；：、“”‘’（）《》—…·\s#0-9A-Za-z]+")
+    generic_stop = set(_COINED_GENERIC_STOP)
+    for g in config.get("term_discovery_extra_generic_stop") or []:
+        if isinstance(g, str) and g.strip():
+            generic_stop.add(g.strip())
+
+    counts: Counter[str] = Counter()
+    examples: dict[str, list[tuple[int, str]]] = {}
+    first_para: dict[str, int] = {}
+
+    def add_word(w: str, line_idx: int, line: str) -> None:
+        w = w.strip()
+        while len(w) > 2 and w[0] in _COINED_STRIP_LEFT_CHARS:
+            w = w[1:]
+        if len(w) < 2 or w[0] in _COINED_BAD_FIRST_CHARS:
+            return
+        counts[w] += 1
+        examples.setdefault(w, [])
+        if len(examples[w]) < 3:
+            examples[w].append((line_idx, line))
+        first_para.setdefault(w, line_idx)
+
+    lines = [l for l in text.splitlines() if l.strip()]
+    for line_idx, line in enumerate(lines, start=1):
+        for rx in _COINED_NAME_RES:
+            for m in rx.finditer(line):
+                raw_w = m.group(1)
+                cut_m = re.search(r"[是乃则也]", raw_w)
+                if cut_m and cut_m.start() >= 2:
+                    raw_w = raw_w[:cut_m.start()]
+                add_word(raw_w, line_idx, line)
+        for seg in seg_re.split(line):
+            if not seg:
+                continue
+            for piece in boundary_re.split(seg):
+                if not piece:
+                    continue
+                for i, ch_c in enumerate(piece):
+                    if ch_c in suffix_set and i >= 1:
+                        if i + 1 == len(piece) or piece[i + 1] in _COINED_RIGHT_VERB_CHARS:
+                            max_l = min(8, i + 1)
+                            chosen = piece[i + 1 - 2:i + 1]
+                            for L in range(3, max_l + 1):
+                                cand = piece[i + 1 - L:i + 1]
+                                if cand[0] in _COINED_STRIP_LEFT_CHARS:
+                                    continue
+                                chosen = cand
+                            add_word(chosen, line_idx, line)
+
+    words = sorted(counts.keys(), key=lambda w: (-len(w), -counts[w], w))
+    kept: list[str] = []
+    for w in words:
+        if w in generic_stop:
+            continue
+        if any(w != k and w in k and counts[w] <= counts[k] for k in kept):
+            continue
+        kept.append(w)
+    kept.sort(key=lambda w: (first_para.get(w, 999999), w))
+    return [
+        {
+            "word": w,
+            "count": counts[w],
+            "first_para": first_para.get(w, 1),
+            "examples": examples.get(w, []),
+        }
+        for w in kept
+    ]
+
+
+def find_similar_registered_terms(word: str, registered_needles: list[str]) -> list[str]:
+    """Suggest existing similar terms (e.g. 淬体液 vs 淬体境/淬体剂) to catch accidental coinages."""
+    out: list[str] = []
+    for n in registered_needles:
+        if not n or len(n) < 2:
+            continue
+        common = 0
+        for a, b in zip(word, n):
+            if a == b:
+                common += 1
+            else:
+                break
+        if common >= 2 or (n in word) or (word in n and len(word) >= 2):
+            if n not in out:
+                out.append(n)
+    return out[:5]
+
+
+def discover_coined_terms_in_text(
+    root: Path,
+    text: str,
+    config: dict[str, Any],
+    extra_registered: list[str] | None = None,
+    allow_words: list[str] | None = None,
+    exclude_prior_chapter: int | None = None,
+    strict_all_canon_first: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (hard_unknown_coined, setting_doc_only_candidates).
+
+    A candidate is 'hard_unknown_coined' when it appears in the text, has never appeared in prior canon
+    chapters (or any prior chapter when strict_all_canon_first is set for full-manuscript audits), is not
+    registered in terms.jsonl (term/aliases, plus extra_registered from card new_terms), is not grounded in
+    any setting source file, and is not in the project's ignore/allow lists.
+    """
+    root = root.resolve()
+    suffixes_config = config
+    raw_cands = extract_coined_candidates(text, suffixes_config)
+
+    # Registered needles from terms.jsonl
+    reg_needles: set[str] = set(extra_registered or [])
+    tp = root / "memory" / "terms.jsonl"
+    if tp.is_file():
+        try:
+            for _, obj in iter_jsonl(tp):
+                if isinstance(obj, dict):
+                    if isinstance(obj.get("term"), str) and obj["term"].strip():
+                        reg_needles.add(obj["term"].strip())
+                    for a in obj.get("aliases") or []:
+                        if isinstance(a, str) and a.strip():
+                            reg_needles.add(a.strip())
+        except Exception:
+            pass
+
+    ignore_set = {w.strip() for w in (config.get("term_discovery_ignore") or []) if isinstance(w, str) and w.strip()}
+    ignore_set.update(w.strip() for w in (allow_words or []) if isinstance(w, str) and w.strip())
+
+    # Prior canon corpus (chapters strictly before exclude_prior_chapter when given)
+    ms_dir = root / "manuscript" / "chapters"
+    canon_files: list[tuple[int, Path]] = []
+    if ms_dir.is_dir():
+        for p in sorted(ms_dir.glob("*.md")):
+            if p.stem.isdigit():
+                ch = int(p.stem)
+                if exclude_prior_chapter is not None and ch >= exclude_prior_chapter:
+                    continue
+                canon_files.append((ch, p))
+    canon_text_all = "\n".join(read_text(p) for _, p in canon_files)
+
+    setting_corpus = collect_setting_corpus(root)
+
+    sim_pool = sorted(reg_needles | set(extract_world_term_candidates(root, config.get("term_candidate_stopwords") or [])))
+    b_re = re.compile("[" + re.escape("".join(sorted(_COINED_BOUNDARY_CHARS))) + "]")
+
+    def similar_for(w: str) -> list[str]:
+        pool = list(sim_pool)
+        if len(w) >= 2 and setting_corpus:
+            for mm in re.finditer(r"(?=(" + re.escape(w[:2]) + r"[\u4e00-\u9fff]{0,4}))", setting_corpus):
+                part = b_re.split(mm.group(1))[0]
+                if 2 <= len(part) <= 8 and part != w and part not in pool:
+                    pool.append(part)
+        formal = set(reg_needles) | set(extract_world_term_candidates(root, config.get("term_candidate_stopwords") or []))
+        filtered = [p for p in pool if p in formal or (len(p) == len(w) and not any(bad in p for bad in ("最", "很", "恢", "极", "训")))]
+        ordered = sorted(filtered, key=lambda p: (0 if p in formal else 1, -(len(w) - len(set(w) ^ set(p)))))
+        return find_similar_registered_terms(w, ordered)[:4]
+
+    hard_unknown: list[dict[str, Any]] = []
+    setting_only: list[dict[str, Any]] = []
+    for item in raw_cands:
+        w = item["word"]
+        if w in reg_needles:
+            continue
+        if w in ignore_set:
+            continue
+        if w in canon_text_all:
+            continue
+        item2 = dict(item)
+        item2["similar_registered"] = similar_for(w)
+        if w in setting_corpus:
+            setting_only.append(item2)
+            continue
+        hard_unknown.append(item2)
+    return hard_unknown, setting_only
+
+
+def format_coined_candidates_lines(
+    hard_unknown: list[dict[str, Any]],
+    setting_only: list[dict[str, Any]],
+) -> list[str]:
+    lines: list[str] = []
+    if hard_unknown:
+        lines.append("### 【疑似临场新造名词——设定文档、既有正史与 terms.jsonl 中均无记录】")
+        lines.append("")
+        lines.append("> 这类词没有设定出处背书，AI 写起来往往觉得很合理（如“淬体液”），读者却没见过解释。必须处理或经作者确认豁免，不得忽略。")
+        lines.append("")
+        for it in hard_unknown:
+            w = it["word"]
+            sim = f"｜近似已有术语（确认是否笔误/私造）：{'、'.join(it['similar_registered'])}" if it.get("similar_registered") else ""
+            lines.append(f"- **{w}**（本章出现 {it['count']} 次，首见第 {it['first_para']} 非空段{sim}）")
+            for p_idx, line_txt in it.get("examples", [])[:2]:
+                lines.append(f"  - 例句 [{p_idx}]：{line_txt[:90]}")
+        lines.append("")
+    if setting_only:
+        lines.append("### 设定文档中有依据、但未在正史与 terms.jsonl 登记过的候选词（请确认是否需解释或入账登记）")
+        lines.append("")
+        for it in setting_only[:10]:
+            lines.append(f"- {it['word']}（本章出现 {it['count']} 次，首见第 {it['first_para']} 非空段）")
+        lines.append("")
+    return lines
 
 
 def norm_para_range(paragraphs: Any) -> tuple[int, int] | None:
@@ -1197,6 +1491,19 @@ def check_draft_terms(
         for c in new_cands:
             dp_hit = next(i for i, l in enumerate(draft_lines, start=1) if c in l)
             lines.append(f"- 「{c}」草稿首见第 {dp_hit} 段：{draft_lines[dp_hit - 1][:90]}")
+
+    # Automatic unknown-coinage discovery (no manual --term needed): catches plausible AI-invented nouns like 淬体液
+    coin_hard, coin_set = discover_coined_terms_in_text(root, "\n".join(draft_lines), config)
+    coin_lines = format_coined_candidates_lines(coin_hard, coin_set)
+    if coin_hard:
+        lines.append("## 【自动检出疑似未登记私造新名词（无需 --term 指定）】")
+        lines.extend(coin_lines)
+        if coin_hard:
+            lines.append("【疑似私造新名词未处理】" + "、".join(it["word"] for it in coin_hard))
+            lines.append("")
+    elif coin_set:
+        lines.append("## 设定中有依据但未登记的候选词提示")
+        lines.extend(coin_lines)
 
     return "\n".join(lines) + "\n"
 
@@ -2047,6 +2354,7 @@ def promote_chapter(
     chapter_file: Path | None = None,
     update_outline: bool = False,
     allow_unupdated_characters: bool = False,
+    allow_coined_terms: list[str] | None = None,
 ) -> list[str]:
     """Atomically write chapter text + chapter card + events.jsonl (+ outline status).
 
@@ -2262,6 +2570,37 @@ def promote_chapter(
                     + "。请在 new_terms 中直接给出含 term/reader_definition/explanation 的对象，或先写入 terms.jsonl。"
                 )
 
+        coined_gate = str(config.get("coined_term_gate", "error"))
+        allowed_coined_this_time = sorted({w.strip() for w in (allow_coined_terms or []) if isinstance(w, str) and w.strip()})
+        if coined_gate in {"error", "error_everywhere"}:
+            card_extra_terms: list[str] = []
+            for item in new_terms_spec:
+                if isinstance(item, str):
+                    card_extra_terms.append(item.strip())
+                elif isinstance(item, dict) and isinstance(item.get("term"), str):
+                    card_extra_terms.append(item["term"].strip())
+                    for al in item.get("aliases") or []:
+                        if isinstance(al, str):
+                            card_extra_terms.append(al.strip())
+            hard_coin, _ = discover_coined_terms_in_text(
+                root, new_ms_text, load_config(root),
+                extra_registered=card_extra_terms,
+                allow_words=allowed_coined_this_time,
+                exclude_prior_chapter=chapter,
+            )
+            if hard_coin:
+                detail = "、".join(
+                    f"「{it['word']}」（首见第{it['first_para']}非空段{('，近似已有：' + '/'.join(it['similar_registered'])) if it.get('similar_registered') else ''}，例句：{(it['examples'][0][1][:40] if it['examples'] else '')}…）"
+                    for it in hard_coin
+                )
+                raise ValueError(
+                    "本章检出疑似临场私造/未登记新名词（在设定文档、先前正史与 terms.jsonl 中均无记录），已回滚本次入账："
+                    + detail
+                    + "。处理方式三选一：①确为设定新名词——补进设定文档/terms.jsonl 并在正文首现处向读者解释（可写进本章卡 new_terms 对象）；"
+                    + "②只是普通物品或一次性比喻、非设定专名——经作者确认后加入 project.json 的 term_discovery_ignore（或本次加 --allow-coined-terms 临时放行，严禁模型为绕过校验自行豁免真设定）；"
+                    + "③本想用设定已有词（注意上方近似术语提示）——改正文用回设定原词。"
+                )
+
         errors, _ = validate_project(root)
         if errors:
             raise ValueError("入账后 validate 未通过，已回滚。首条错误：" + errors[0] + f"（共{len(errors)}条错误）")
@@ -2290,6 +2629,8 @@ def promote_chapter(
     ])
     if dirty_terms or declared_new_names:
         messages.append(f"术语账本已同步：章节卡声明 new_terms {len(declared_new_names)} 项均已核验解释引文通过。可用 `terms --autofill` 补齐缺失的客观 first_appearance。")
+    if allowed_coined_this_time:
+        messages.append("本次经 --allow-coined-terms 显式豁免入账的候选词（仅限本次，未长期豁免）：" + "、".join(allowed_coined_this_time) + "——请确认它们不是漏登记的真设定名词。")
     _, _, _, unintro_cands = inspect_terms(root, load_config(root))
     new_ch_cands = [c for c in unintro_cands if c in new_ms_text]
     if new_ch_cands:
@@ -2396,6 +2737,7 @@ def main() -> int:
     promote_parser.add_argument("--chapter-file", type=Path, help="单章定稿正文 Markdown 文件；省略则使用已存在的正史正文")
     promote_parser.add_argument("--update-outline", action="store_true", help="同时将 outlines/ 中该章 draft/planned 状态改为 canon_text")
     promote_parser.add_argument("--allow-unupdated-characters", action="store_true", help="跳过出场角色 last_appearance 必须更新到本章的检查（仅限纯路人章）")
+    promote_parser.add_argument("--allow-coined-terms", action="append", default=[], help="本次入账临时豁免的疑似新造词（可重复传；须作者知情同意，仅本次有效，真设定仍须补 terms.jsonl 与解释）")
 
     audit_parser = subparsers.add_parser("audit", help="运行 validate 并输出伏笔窗口、旧缓存与后续细纲衔接审校提醒")
     audit_parser.add_argument("root", type=Path)
@@ -2425,7 +2767,7 @@ def main() -> int:
     terms_parser.add_argument("--chapter", type=int, help="配合 --draft 指定草稿拟对应的章节号（仅作报告标注）")
     terms_parser.add_argument("--term", action="append", default=[], help="额外检查的术语（可重复传）；不加 --draft 时查它在正史真实首现，加 --draft 时强制纳入首现预检")
     terms_parser.add_argument("--autofill", action="store_true", help="仅为账本中缺失 first_appearance 的条目回填客观首现（绝不自动填写或编造 explanation）")
-    terms_parser.add_argument("--strict-draft", action="store_true", help="配合 --draft：草稿含未登记首现词或无解释信号高风险词时返回退出码 1")
+    terms_parser.add_argument("--strict-draft", action="store_true", help="配合 --draft：草稿含未登记首现词、无解释信号高风险词或自动检出的疑似私造新名词时返回退出码 1")
     terms_parser.add_argument("--json", action="store_true", help="以 JSON 输出术语账本检查结果")
 
     args = parser.parse_args()
@@ -2450,7 +2792,7 @@ def main() -> int:
             chap_p = None
             if args.chapter_file is not None:
                 chap_p = args.chapter_file if args.chapter_file.is_absolute() else (args.root.resolve() / args.chapter_file)
-            for message in promote_chapter(args.root, card_p, chap_p, args.update_outline, args.allow_unupdated_characters):
+            for message in promote_chapter(args.root, card_p, chap_p, args.update_outline, args.allow_unupdated_characters, allow_coined_terms=args.allow_coined_terms):
                 print(message)
             return 0
         if args.command == "audit":
@@ -2508,7 +2850,7 @@ def main() -> int:
                 draft_p = args.draft if args.draft.is_absolute() else (root / args.draft)
                 report = check_draft_terms(root, draft_p, args.term, args.chapter)
                 print(report)
-                if args.strict_draft and ("【高风险】" in report or "（未登记 terms.jsonl！）" in report):
+                if args.strict_draft and ("【高风险】" in report or "（未登记 terms.jsonl！）" in report or "【疑似私造新名词未处理】" in report):
                     return 1
                 return 0
             reports, term_errors, cand_warnings, _ = inspect_terms(root, config)

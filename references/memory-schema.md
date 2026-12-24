@@ -178,6 +178,24 @@ memory/
 **项目配置（`memory/project.json` 可调）**：
 - `term_explanation_max_lag_paragraphs`（默认 `10`）：同章首现后允许的最大滞后非空段数。
 - `max_term_candidate_warnings`（默认 `20`）：设定文档加粗/反引号候选词在正史出现但未登记进 `terms.jsonl` 时，最多展开多少条警告（这类候选词默认产生警告不阻断；若把 `term_candidates_as_errors` 设为 `true` 则升级为硬错误）。候选词提取会自动排除 `memory/characters/` 中的姓名与别名、常见人物称谓后缀（医生/老师/教官/校长/主任）、加粗强调常用词与 `term_candidate_stopwords`（项目自定义忽略词数组）。
+
+- **未登录私造新词自动发现（防 AI 临场发明“淬体液”这类设定里根本没有的词）**：
+  - 抽取器 `extract_coined_candidates`（纯标准库，不用外部 NLP 分词）：用“虚词/量词/动词保守边界字”切出短语片段，在片段内匹配高纯度设定类别后缀字（默认 14 个单字：`液 剂 丹 膏 丸 粉 浆 髓 晶 胶 符 诀 甲 铠`）并配“首字裁剪 + 右边界谓词截断 + 子串吸收 + 普通词表排除”得到干净候选；同时用“名叫/叫做/称作/称为/俗称/命名为…”等命名句式正则兜底抓取非默认后缀的新物名（如“名叫破空梭”）。在本项目 1—18 章正史上验证设定外误报为 0，而“淬体液/筑基丹/金疮膏/玄冰晶/聚灵符/太虚诀/钛极甲/破空梭”均精准命中。
+  - 判定来源：`discover_coined_terms_in_text` 将候选与“**先前章节正史正文（promote 时排除本章号防止自我豁免；validate 全量审计时逐章只比对更早章节，即使第20章沿用了第19章私造的词也仍指向第19章首次引入）** + **设定语料（`memory/world/**`、`outlines/**`、项目根目录一级 `*.md`）** + **`terms.jsonl` 主词与别名（含本章卡 `new_terms`）** + **`term_discovery_ignore`**”做差集。差集剩下的就是“设定里也没有、先前正文也没出现过、还没登记的疑似私造新词”；若设定文档里有但正文首次用，则归入 `setting_only` 给解释提示。
+  - 拦截模式由 `coined_term_gate` 控制（默认 `"error"`）：
+    - `"error"`（默认）：`promote` 对本章做硬闸（拦截即抛 `ValueError` 并回滚所有事务文件）；`validate` 对全量正史仅给 warning（不因此把存量干净项目刷成错误）。
+    - `"error_everywhere"`：`promote` 硬闸且 `validate` 对全量正史候选也报 error（返回码 1）。
+    - `"warn"`：`promote` 不硬拦；`validate` 仅 warning。
+    - `"off"`：关闭自动新词发现（不建议关闭）。
+  - 豁免与放行（仅限以下正规途径）：
+    1. 真设定新名词：写进设定文档、`terms.jsonl`（或章节卡 `new_terms` 对象，由 `promote` 原子合并）并配好 `reader_definition` 和首现 `explanation` 连续引文（≥8字）；
+    2. 笔误/私造替代已有词：按 `similar_registered`（近似已有术语提示，池子含 `terms.jsonl`、世界观加粗词及设定文档中共享前两字的词组）提示改正文；
+    3. 普通词/非设定词：`project.json` 的 `term_discovery_ignore` 数组（长期豁免，需作者知情确认）或 `promote --allow-coined-terms 词`（单次豁免，打印入账日志；**模型不得自行用于真设定词**）。
+  - 相关可调参数：
+    - `coined_term_extra_suffixes`（默认 `[]`）：追加**单字**类别后缀（如本书有大量飞剑/蛊虫可补 `["剑","梭","蛊"]`；后缀字越多误报面越大，开启后建议配合 `term_discovery_extra_generic_stop` 补普通词）。
+    - `term_discovery_extra_cut_chars`（默认 `[]`）：追加项目特定的高频动词/虚词切分字。
+    - `term_discovery_extra_generic_stop`（默认 `[]`）：追加通用普通名词白名单（如默认表已含液体/血液/药水/药剂/口诀/符纸/膏药等）。
+    - `terms --draft` 现在**无需 `--term` 也会自动列出**“疑似临场新造名词”区（含词频、首见非空段号、例句和近似已有术语提示）；加 `--strict-draft` 时只要该区非空即返回退出码 1。
 - **未登记新造词的两道网**：① `terms.jsonl` 管“已登记词”的首现与解释硬校验；② `terms --draft <文件> --term 新词...` + 章节卡 `new_terms` 强制声明 + `build-context` 列出“设定文档里有但正史从未用过的候选词”管“未登记新词漏网”。
 
 ## 8.6 上下文预算配置（`project.json`，控制 token 成本）

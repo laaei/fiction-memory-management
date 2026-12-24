@@ -157,7 +157,7 @@ memory/
 python -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-测试覆盖非破坏性初始化、伪引文拒绝、引文段落区间校验、章节卡/事件账双写一致性、外键完整性、`last_appearance` 同步、历史快照时间语义、细纲状态同步、`truth_status` 校验与上下文标注、相关事件近期度防饿死、`pov` 字符串不拆字、人物紧凑视图、世界规则与细纲前瞻自动加载、近期原文定位优先、`promote` 成功/失败回滚/幂等性、多章文件误传拦截、`audit` 提醒，以及术语账本全套规则（首现真值核对、就近窗口与滞后段数、跨章解释拦截、引文长度与段号范围、窗口含词防凑数、`exclude_patterns` 子串误伤与 `aliases` 别名首现、`deferred` 作者批准与逾期拦截、`delayed_payoff` 后章兑现、`--autofill` 只填客观首现不代填解释、未登记世界候选词警告/严格模式、`promote` 合并 `new_terms` 与失败回滚、`terms --draft` 首现窗口与解释句式提示、CLI 退出码）等（标准库 `unittest`）。
+测试覆盖非破坏性初始化、伪引文拒绝、引文段落区间校验、章节卡/事件账双写一致性、外键完整性、`last_appearance` 同步、历史快照时间语义、细纲状态同步、`truth_status` 校验与上下文标注、相关事件近期度防饿死、`pov` 字符串不拆字、人物紧凑视图、世界规则与细纲前瞻自动加载、近期原文定位优先、`promote` 成功/失败回滚/幂等性、私造新名词（如未登记“淬体液”）自动发现与 promote 回滚/豁免/近似词提示/`validate` 首现引入章定位、多章文件误传拦截、`audit` 提醒，以及术语账本全套规则（首现真值核对、就近窗口与滞后段数、跨章解释拦截、引文长度与段号范围、窗口含词防凑数、`exclude_patterns` 子串误伤与 `aliases` 别名首现、`deferred` 作者批准与逾期拦截、`delayed_payoff` 后章兑现、`--autofill` 只填客观首现不代填解释、未登记世界候选词警告/严格模式、`promote` 合并 `new_terms` 与失败回滚、`terms --draft` 首现窗口与解释句式提示、CLI 退出码）等（标准库 `unittest`）。
 
 ## 贡献
 
