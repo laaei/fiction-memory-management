@@ -781,5 +781,140 @@ class NovelMemoryTests(unittest.TestCase):
         self.assertEqual(1, rc2)
 
 
+    # ---------------- context budget & cost-control tests ----------------
+
+    def _make_big_context_project(self) -> None:
+        self.make_valid_project(8)
+        # Rich chapter 8 with early marker far from ending.
+        lines = ["# 第八章　早期标记START_OF_CH8"] + [f"第{i}段普通战斗描写，刀光剑影连绵不绝。" for i in range(120)] + ["结尾标记TAIL_OF_CH8"] + ["最后一行收束。"]
+        novel_memory.chapter_path(self.root, 8).write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+        # Large world file with relevant and irrelevant sections.
+        world_text = (
+            "# 世界设定\n\n## 无关历法源流\n" + ("历史长河源远流长。" * 120) + "\n\n## 联赛资格硬规则\n"
+            + ("联赛资格积分不可校内赛互认，联赛资格违规则取消。" * 20) + "\n\n## 次要补遗\n"
+            + ("杂项细节。" * 100) + "\n"
+        )
+        (self.root / "memory" / "world" / "zz_赛事规则.md").write_text(world_text, encoding="utf-8")
+        (self.root / "memory" / "world" / "aa_杂项.md").write_text(
+            "# 杂项\n\n## 杂项细则\n" + ("无关紧要描写。" * 200) + "\n", encoding="utf-8"
+        )
+        # Character with huge history & knowledge lists and current_state.
+        char_p = self.root / "memory" / "characters" / "CH-0001.json"
+        ch = json.loads(char_p.read_text(encoding="utf-8"))
+        ch["current_state"] = {"location": "位置标记LOC_XYZ", "injury": "右肩伤"}
+        ch["state_history"] = [{"chapter": i, "value": f"历史细节值-{i}-" + "甲" * 60, "source_event_ids": []} for i in range(1, 21)]
+        ch["knowledge"] = [{"about_event_id": f"EV-000001-01", "fact": f"认知长句-{i}-" + "乙" * 70} for i in range(12)]
+        novel_memory.write_json(char_p, ch)
+        # Many more characters so people section is big.
+        for i in range(2, 10):
+            cid = f"CH-{i:04d}"
+            novel_memory.write_json(self.root / "memory" / "characters" / f"{cid}.json", {
+                "id": cid, "name": f"配角{i}号", "status": "canon_text",
+                "current_state": {"location": f"位置{i}号", "injury": "无伤" + "注" * 30},
+                "relationships": [{"target": "CH-0001", "relation": "同学" + "甲" * 60} for _ in range(5)],
+                "state_history": [{"chapter": 8, "value": "历史" + "丙" * 80, "source_event_ids": []} for _ in range(8)],
+                "last_appearance": 8,
+            })
+        # 40 events in chapter 8 involving CH-0001.
+        evs = self.read_events_lines()
+        ev8 = [e for e in evs if e["id"] == "EV-000008-01"][0]
+        # card 8 events extend and keep card-global sync valid.
+        card8_p = self.root / "memory" / "chapter_cards" / "000008.json"
+        card8 = json.loads(card8_p.read_text(encoding="utf-8"))
+        new_evs = []
+        for k in range(40):
+            e = dict(ev8)
+            e["id"] = f"EV-000008-{k + 10:02d}"
+            e["fact"] = f"联赛资格争夺中的第{k}次交锋记录，涉及关键动作细节与位置变化。" + "详" * 40
+            e["participants"] = ["CH-0001"]
+            new_evs.append(e)
+        card8["events"] = card8["events"] + new_evs
+        card8["participants"] = ["CH-0001"] + [f"CH-{i:04d}" for i in range(2, 10)]
+        novel_memory.write_json(card8_p, card8)
+        evs.extend(new_evs)
+        self.write_events_lines(evs)
+
+    def test_context_budget_hard_cap_and_json_never_mangled(self) -> None:
+        self._make_big_context_project()
+        ctx = novel_memory.build_context(self.root, 9, ["CH-0001"], ["联赛资格"], budget=14000)
+        self.assertLessEqual(len(ctx), 14000, f"context len {len(ctx)} exceeded budget 14000")
+        # JSON blocks/lines that start with { or "- {" must parse cleanly (never cut mid-JSON).
+        for line in ctx.splitlines():
+            s = line.strip()
+            candidate = s[2:] if s.startswith("- {") else (s if s.startswith("{") else None)
+            if candidate is not None:
+                json.loads(candidate)
+        # Protected core survives even tight budget: target outline (if any), current_state marker, pointer guidance.
+        self.assertIn("current_state", ctx)
+        self.assertIn("位置标记LOC_XYZ", ctx)
+
+    def test_context_full_and_granular_flags_restore_raw_data(self) -> None:
+        self._make_big_context_project()
+        lean = novel_memory.build_context(self.root, 9, ["CH-0001"], ["联赛资格"])
+        full = novel_memory.build_context(self.root, 9, ["CH-0001"], ["联赛资格"], full=True)
+        self.assertGreater(len(full), len(lean) * 2)
+        # Lean uses previous tail, so START_OF_CH8 far at chapter head is excluded while TAIL_OF_CH8 included.
+        self.assertNotIn("START_OF_CH8", lean)
+        self.assertIn("TAIL_OF_CH8", lean)
+        # Full restores chapter head + irrelevant world section + indented full event JSON.
+        self.assertIn("START_OF_CH8", full)
+        self.assertIn("杂项细节。杂项细节", full)
+        self.assertIn("详" * 40, full)
+
+        only_recent = novel_memory.build_context(self.root, 9, [], [], full_recent=True, budget=0)
+        self.assertIn("START_OF_CH8", only_recent)
+        self.assertNotIn("杂项细节。杂项细节", only_recent)  # world body stays lean (title in index only)
+        only_world = novel_memory.build_context(self.root, 9, [], [], full_world=True, budget=0)
+        self.assertIn("杂项细节。杂项细节", only_world)
+        self.assertNotIn("START_OF_CH8", only_world)
+        only_ev = novel_memory.build_context(self.root, 9, [], [], full_events=True, budget=0, max_events=5)
+        self.assertIn('{\n  "id":', only_ev)
+
+    def test_context_world_global_score_beats_alphabetical_order(self) -> None:
+        self.make_valid_project(2)
+        (self.root / "memory" / "world" / "zz_联赛规则.md").write_text(
+            "# 规则\n\n## 联赛资格专章\n" + ("联赛资格与联合评测积分规则详解。" * 15) + "\n", encoding="utf-8"
+        )
+        (self.root / "memory" / "world" / "aa_前置长文.md").write_text(
+            "# 前置\n\n## 无关宏观背景\n" + ("宏大历史叙事与背景介绍。" * 80) + "\n", encoding="utf-8"
+        )
+        cfg = novel_memory.load_config(self.root)
+        cfg["max_world_total_chars"] = 900
+        cfg["world_section_budget_chars"] = 600
+        novel_memory.write_json(self.root / "memory" / "project.json", cfg)
+        ctx = novel_memory.build_context(self.root, 2, [], ["联合评测"])
+        wsec = ctx.split("## 世界规则")[1].split("## 术语与名词首现解释")[0]
+        self.assertIn("zz_联赛规则.md", wsec.split("其余世界设定")[0])  # relevant file expanded despite zz_ alphabetical last
+        self.assertNotIn("宏大历史叙事与背景介绍", wsec)
+
+    def test_context_cli_budget_flags_and_stats(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        self._make_big_context_project()
+        out_p = self.root / "context" / "out_ctx.md"
+        buf = io.StringIO()
+        argv = [
+            "novel_memory.py", "build-context", str(self.root),
+            "--chapter", "9", "--character", "CH-0001", "--keyword", "联赛资格",
+            "--budget", "13000", "--max-events", "10", "--max-loops", "5",
+            "--output", str(out_p), "--force", "--stats",
+        ]
+        with mock.patch("sys.argv", argv), contextlib.redirect_stdout(buf):
+            rc = novel_memory.main()
+        self.assertEqual(0, rc)
+        text = out_p.read_text(encoding="utf-8")
+        self.assertLessEqual(len(text), 13000)
+        self.assertIn("估算约", buf.getvalue())
+        self.assertIn("字符 |", buf.getvalue())
+
+    def test_init_default_config_has_budget_settings(self) -> None:
+        cfg = json.loads((self.root / "memory" / "project.json").read_text(encoding="utf-8"))
+        self.assertIn("max_context_chars", cfg)
+        self.assertGreater(cfg["max_context_chars"], 0)
+        self.assertIn("recent_tail_chars", cfg)
+
+
 if __name__ == "__main__":
     unittest.main()

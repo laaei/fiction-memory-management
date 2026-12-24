@@ -180,6 +180,19 @@ memory/
 - `max_term_candidate_warnings`（默认 `20`）：设定文档加粗/反引号候选词在正史出现但未登记进 `terms.jsonl` 时，最多展开多少条警告（这类候选词默认产生警告不阻断；若把 `term_candidates_as_errors` 设为 `true` 则升级为硬错误）。候选词提取会自动排除 `memory/characters/` 中的姓名与别名、常见人物称谓后缀（医生/老师/教官/校长/主任）、加粗强调常用词与 `term_candidate_stopwords`（项目自定义忽略词数组）。
 - **未登记新造词的两道网**：① `terms.jsonl` 管“已登记词”的首现与解释硬校验；② `terms --draft <文件> --term 新词...` + 章节卡 `new_terms` 强制声明 + `build-context` 列出“设定文档里有但正史从未用过的候选词”管“未登记新词漏网”。
 
+## 8.6 上下文预算配置（`project.json`，控制 token 成本）
+
+`build-context` 默认按预算输出“高信号正文/引文 + 紧凑账本 + 精确回查指针”，超预算时在各板块的**预生成多档完整 Markdown 版本**间逐档降档（绝不切断 JSON 或切掉块标题）：
+
+- `max_context_chars`（默认 `25000`）：整包字符预算上限（含底部统计行预留约 520 字）；`0` 表示不限预算（CLI `--budget N` 覆盖，`--full` 默认自动切为 `0`）。
+- `recent_tail_chars`（默认 `1800`）：默认纳入的**上一章结尾原文字符数**（承接即时动作与语气）；`--full-recent` 则改为输出 `recent_raw_chapters` 章全文。
+- `max_context_characters`（默认 `6`）：人物区默认完整紧凑展开的角色数上限（显式 `--character` 指定的角色与 POV 保证全展开）；其余角色仅一行 `current_state` 或索引。
+- `summary_max_chars`（默认 `2000`）：覆盖上一章的分层摘要压缩上限（优先保留标题与 `- ` 要点行）。
+- `world_section_budget_chars`（默认 `1800`）：单个世界设定文件最多展开的相关小节字符数；≤700 字小文件直接全带。
+- `max_world_total_chars`（默认 `5200`）：世界规则区全部展开小节的总字符预算，**跨所有世界文件按相关度得分统一竞争**，避免文件名排序靠后的重要规则被排在前面的大文件挤掉。
+
+CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--full-recent`、`--full-events`、`--full-character-history`、`--world 文件名`、`--max-events N`、`--max-loops N`；`--full` 一键恢复全部原文/完整 JSON 大包。生成时 `--stats` 或查看文件末尾统计行可核对字符数与估算 token。拿到精简上下文包后应按路径+段号定点 Read，严禁再全量 Read 全部设定/人物/正文文件把预算省下的 token 花回去。
+
 ## 9. 修订与写回
 
 修订旧章前复制到 `manuscript/revisions/`，记录修订原因和影响范围。修订后：
