@@ -1,6 +1,9 @@
 {
   "id": "EV-000000-00",
   "status": "canon_text",
+  "durability": "persistent",
+  "currency": "current",
+  "supersedes": [],
   "fact": "",
   "time_start": null,
   "time_end": null,

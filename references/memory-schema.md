@@ -5,7 +5,7 @@
 ```text
 manuscript/
   chapters/000001.md             # 定稿正文
-  revisions/                     # 可选：旧版正文与修订说明
+  revisions/                     # 默认不创建（免备份纪律，不留旧稿归档）
 drafts/                          # 未定稿内容，不进入正史
 context/                         # 为具体章节组装的临时上下文
 memory/
@@ -14,8 +14,10 @@ memory/
   summaries/
     000001-000010.md
     000001-000100.md
-  characters/CH-0001.json        # 人物档案与状态历史
-  events.jsonl                   # 每行一个事件
+  characters/CH-0001.json        # 人物当前状态与近期历史（由 maintain 控制窗口）
+  character_history/             # 人物超窗历史冷库（maintain 外置，validate 自动归并校验）
+    CH-0001.json
+  events.jsonl                   # 每行一个事件（含生命周期标记；检索用工具/Grep，勿全量 Read）
   foreshadowing.jsonl            # 每行一个伏笔或未结关系
   terms.jsonl                    # 每行一个设定性术语/名词（记录读者定义与首现解释出处）
   world/                         # 地理、势力、规则、物品等
@@ -100,9 +102,23 @@ memory/
 - `location_id`、`participants`；
 - `causes`、`consequences`，保存其他事件ID；
 - `source`；
-- `tags`：供检索使用，不代替事实描述。
+- `tags`：供检索使用，不代替事实描述；
+- **`durability`**（可选，缺省视为 `"persistent"`）：
+  - `"persistent"`：对后文有约束力的跨章事实（积分/名次、伤病与医嘱、资格/名额、约定、认知揭示、规则生效等）。**每章 `events` 只应收 2—5 条这类跨章事实**。
+  - `"episodic"`：只在单章内起作用的过程流水（一招一式的拆解、走位、围观欢呼等）。动作细节应优先写进卡片 `summary` 与正文；确需建事件留痕时标 `episodic`，`build-context` 默认不检索它。
+- **`currency`**（可选，缺省视为 `"current"`）：
+  - `"current"`：当前仍有效的事实；
+  - `"superseded"`：已被后续新积分、新排名、新状态覆盖的旧状态快照；
+  - `"closed"`：已一次性闭合、后续默认不再检索的事项。
+  - 注意区分 `status` 与 `currency`：`status` 回答“这条记录的出处等级”（`canon_text` 正文确实写过这一幕），`currency` 回答“它对当前局势还是否现行有效”。旧事件被覆盖后**依然改 `currency: "superseded"`，不要把 `status` 改成 `retconned`**（除非正文修订吃书）。
+- **`supersedes`**（可选，字符串数组，事件级或章节卡顶层）：列出被本事件/本章取代的旧事件 ID。`promote` 在同一事务内把目标旧事件的 `currency` 改为 `"superseded"`（事件级还会追加 `superseded_by: [新事件ID]`），**只改生命周期元数据，不改旧事件的 `status`/`fact`/`source`，不删事件 ID，不改旧章节卡文件**——因此卡账双写比对（仅比 `status`/`fact`/`source`）与全部外键引用（`causes`、`source_event_ids`、伏笔 `setup_event_ids` 等）完全不受影响。目标 ID 不存在、指向自身，或卡顶层 `supersedes` 指向本章内新事件时，`promote` 报错并整体不写盘；`validate` 也会复核 `supersedes` 引用有效性与字段合法值。
 
 对对话事件记录“某角色声称某事”，除非正文另有证据，不直接记录为客观事实。
+
+**上下文检索生命周期规则（`build-context`）**：
+- 默认模式（非 `--full` / `--full-events`）只把 `currency == "current"` 且 `durability != "episodic"` 的事件放进候选池，并按事件 ID 去重；
+- **定向召回**：本章目标细纲文本或 `--keyword` 里明确出现 `第N章`（支持 `第N-M章` 小范围，≤40章）或事件 ID（`EV-...`）时，对应章/对应 ID 的 `episodic` 或已 `superseded`/`closed` 事件会被捞回并加召回权重（`+80` 分），需要回用旧招式拆解或核对当时过程时不必全量翻账；
+- **禁止全量 Read `events.jsonl`**：随着章节增多单文件可达 MB 级，查特定旧事件请用 Grep（`pattern` 用具体名词或 `EV-` ID，`output_mode: content`，`head_limit ≤ 20`）或脚本 `build-context --keyword ...`。
 
 ## 6. 人物档案
 
@@ -120,6 +136,12 @@ memory/
 
 更新当前状态时不得删除历史。小人物再登场前同时读取 `current_state`、相关历史和 `unresolved_ties`。
 **强校验**：只要 `last_appearance` 是大于 0 的整数，就不得小于 `state_history` 或对象型 `source_refs` 中的最大章节号（防“只改了部分字段忘了刷 `last_appearance`”或反之）。`characters/*.json` 是**当前状态档案**而非历史快照，必须反映最新定稿状态。
+
+**人物历史冷库与 `maintain`（防人物 JSON 无限膨胀）**：
+- 问题：主人物 JSON 同时承担“给模型手读”和“存全量历史”职责时，写到 300—500 章后单文件会变成几百 KB，模型一次手动 Read 即吞掉数万 token。
+- 解决：运行 `python scripts/novel_memory.py maintain <root> [--keep N] [--keep-refs M] [--dry-run] [--character CH-0001]`。脚本幂等执行：对每个人物把 `state_history` 与 `knowledge` 合并去重（按 `chapter` 稳定升序）后，主档只保留最近 `keep` 条（默认取 `project.json` 的 `character_history_keep = 20`），`source_refs` 去重后保留最近 `keep_refs` 条（默认 `character_source_refs_keep = 30`）；超出的早期条目移入 `memory/character_history/<人物ID>.json`（结构：`{"character_id": "CH-0001", "state_history": [...], "knowledge": [...], "source_refs": [...]}`）。全部外置条目都不删除、不改写内容。重复运行不会重复搬运、不改动 mtime 不变文件。
+- 校验与上下文衔接：`validate` 自动把冷库数组与主档合并后再做外键（`source_event_ids`、`about_event_id`）和 `last_appearance >= max(chapter)` 校验，并检查冷库 JSON 结构及“冷库文件必须有对应主人物档案”；因此外置后校验严格度不降。`build-context` 默认紧凑人物视图本来就只取 `state_history[-4:]` / `knowledge[-2:]`，主档保留的近期窗口完全覆盖；只有显式传 `--full-character-history` 时才会把冷库旧历史一并合入输出。
+- `maintain` 不会自动按字符串内容删 `unresolved_ties`（防误删“未闭合/未解除”类否定句）。`maintain` 报告与 `validate` 卫生警告共同提示两类膨胀源：`unresolved_ties` 超过 `max_character_ties_warn`（默认 8）条（会挤掉 compact 只取的尾部 3 条），以及伏笔 `notes` 超过 `max_loop_notes_chars_warn`（默认 300）字。看到后应手工清理已闭合牵挂、精简 `notes` 为最新有效结论（历史推进过程由 `development_event_ids` 追溯）。
 
 ## 7. 伏笔与未结关系
 
@@ -150,6 +172,8 @@ memory/
 - 高层摘要：卷级目标和长线变化，并保留关键事件ID。
 
 摘要是导航和压缩层，不是独立事实源。下层修订后，标记所有覆盖该章的上层摘要为过期并重建。定期从正文抽样核对摘要，防止误差逐层累积。
+
+`build-context` 的「分层摘要」区除展开覆盖上一章的那个最窄区间摘要外，还会附一行**全书区间摘要索引**（列出 `000001-000010`、`000011-000020` 等区间名，`*` 标已展开区间，超 60 个只列最近 60 个），让模型知道远期剧情已沉淀在哪些区间文件里、按文件名定点 Read，而不必把所有区间摘要塞进上下文。
 
 ## 8.5 术语首现与读者解释账本（`terms.jsonl`）
 
@@ -208,12 +232,13 @@ memory/
 - `summary_max_chars`（默认 `2000`）：覆盖上一章的分层摘要压缩上限（优先保留标题与 `- ` 要点行）。
 - `world_section_budget_chars`（默认 `1800`）：单个世界设定文件最多展开的相关小节字符数；≤700 字小文件直接全带。
 - `max_world_total_chars`（默认 `5200`）：世界规则区全部展开小节的总字符预算，**跨所有世界文件按相关度得分统一竞争**，避免文件名排序靠后的重要规则被排在前面的大文件挤掉。
+- 事件与冷库保鲜相关配置（`maintain` / `validate` 共用）：`character_history_keep`（默认 `20`）、`character_source_refs_keep`（默认 `30`）、`max_character_ties_warn`（默认 `8`）、`max_loop_notes_chars_warn`（默认 `300`）。
 
 CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--full-recent`、`--full-events`、`--full-character-history`、`--world 文件名`、`--max-events N`、`--max-loops N`；`--full` 一键恢复全部原文/完整 JSON 大包。生成时 `--stats` 或查看文件末尾统计行可核对字符数与估算 token。拿到精简上下文包后应按路径+段号定点 Read，严禁再全量 Read 全部设定/人物/正文文件把预算省下的 token 花回去。
 
 ## 9. 修订与写回
 
-修订旧章前复制到 `manuscript/revisions/`，记录修订原因和影响范围。修订后：
+修订旧章默认不留备份副本文件（免备份纪律），修订原因和影响范围在当次对话或简短日志中说明。修订后：
 
 1. 重新生成该章章节卡；
 2. 标记受影响事件和人物历史，区分替代与新增；
@@ -230,6 +255,7 @@ CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--fu
 ### 9.2 事务式写回（`promote`）与细纲同步
 
 - 推荐命令：`python scripts/novel_memory.py promote <root> --card <card.json> [--chapter-file <单章.md>] [--update-outline]`。
-- 行为：原子替换本章在 `manuscript/chapters/`、`memory/chapter_cards/`、`events.jsonl` 中的记录（旧事件按本章整批替换、不重复追加；旧正文被覆盖前自动备份到 `manuscript/revisions/`），合并章节卡 `new_terms` 到 `terms.jsonl`（若 `terms.jsonl` 不存在则一并创建），并在指定 `--update-outline` 时把细纲对应行 `draft`/`planned` 改为 `canon_text`。
+- 行为：原子替换本章在 `manuscript/chapters/`、`memory/chapter_cards/`、`events.jsonl` 中的记录（旧事件按本章整批替换、不重复追加；不生成旧正文 revision 备份文件，失败由内存事务快照完整回滚），合并章节卡 `new_terms` 到 `terms.jsonl`（若 `terms.jsonl` 不存在则一并创建），并在指定 `--update-outline` 时把细纲对应行 `draft`/`planned` 改为 `canon_text`。
 - 回滚保护：写入后若发现任何出场人物档案缺失或 `last_appearance < 本章`（且未显式加 `--allow-unupdated-characters`）、`new_terms` 未在 `terms.jsonl` 登记，或 `validate_project` 报任何 error（包括本章新首现术语未解释），自动还原所有被改文件并删除本次新增文件。
 - 细纲同步硬约束：已有 `canon_text` 正史正文与章节卡的章节，细纲状态必须是 `canon_text`；细纲标 `canon_text` 的行必须有对应正史文件。违反即 `validate` 报错。
+- 生命周期支持：`promote` 支持事件级与卡片顶层 `supersedes` 原子退役旧事件（详见第 5 节）与事件 `durability`/`currency` 字段落盘。`promote` 本身不改动人物档案（避免回滚范围扩大），人物历史冷库外置由定稿闭环里的 `maintain` 命令独立幂等执行。

@@ -14,9 +14,11 @@
 - **场景化检索**：按章节、人物和关键词组装上下文，避免把整本书塞入提示词。
 - **正史隔离**：区分正文事实、作者设定、未来计划、模型推测和已废弃设定。
 - **连续性审校**：检查回述、时间线、人物状态、物品归属、角色认知与伏笔回收。
+- **读者盲审（`reader-audit`，独立于创作流程）**：生成只含前序正史正文与待审稿的“普通读者阅读包”（物理剔除大纲、设定集、术语定义、伏笔真相、人物后台目标），配合全新只读子代理做盲读并输出 A/B/C 三级报告（保留①②③④四要素结构，但强制单条 ≤180 字、硬顶 200 字、总评 ≤60 字、整份 ≤3000 字，鼓励多列短条而非长篇论述，防主会话上下文过载），再由主会话结合创作意图二次裁决，专治“突然冒出没解释的设定词、时间积分牛头不对马嘴、人物凭空熟人化、道具伤病断片”。包体支持 `--budget`（默认 48000 字符）硬封顶，长篇连载下不随总章数线性膨胀：不用含后台口径的摘要，而以最近 N 章全文 + 逐章抽取代表原句 + 以待审稿为锚点的首现/末次/规则/数字原句证据召回提供前情，同时限制子代理包外 Grep/Read 规模。
 - **确定性校验**：检查 JSON、重复 ID、章节编号、正文连续引文及段落号区间、章节卡与事件账双写一致性、外键引用、人物 `last_appearance`、状态快照与细纲状态同步。
 - **事务式入账（`promote`）**：正文、章节卡、事件账与细纲状态一次写入，漏更新角色或校验失败自动全量回滚并保留旧正文版本。
 - **规划审校（`audit`）**：汇总结构校验，并提醒过期伏笔窗口、旧上下文缓存与后续细纲衔接核对清单。
+- **事件分级退役与人物冷库保鲜（`supersedes` / `maintain`）**：事件支持 `durability`（`persistent` 跨章持久 / `episodic` 单章过程流水）与 `currency`（`current` / `superseded` 被新状态覆盖 / `closed` 一次性闭合）；`promote` 支持用新事件或卡顶层 `supersedes` 原子把旧事件标记为 `superseded`（只改生命周期元数据，不删 ID、不动 `status`/`fact`/`source`，外键永不悬空）。`build-context` 默认只检索 `current` 且非 `episodic` 事件、按 ID 去重，细纲或关键词明确回指 `第N章` / `EV-ID` 时定向召回；分层摘要区附全书区间摘要索引。`maintain` 幂等把人物超窗 `state_history`/`knowledge`（默认各留 20 条）与 `source_refs`（默认留 30 条）外置到 `memory/character_history/` 冷库，`validate` 自动归并冷库做外键与 `last_appearance` 校验，并对超长 `unresolved_ties`（>8）与伏笔 `notes`（>300 字）给卫生提示。
 - **预算受控且防饿死的上下文组装（`build-context`）**：默认硬预算 `max_context_chars: 25000` 字符（约 1.5—1.8 万 token，较旧版 10 万字符/约 7 万 token 的全量倒包缩减约 75%）；超预算时在各板块预生成的多档无损 Markdown 版本间按价值降级（不切碎 JSON、不丢 `current_state`/上一章结尾/本章与后续细纲）。世界规则跨文件按相关度竞争小节额度（附未展开目录索引），上一章只默认带结尾 1800 字原文，卡片合并速览，事件单行紧凑格式按关键词+近期因果排序，人物保留完整 `current_state` 与近期历史。**全量能力不丢失**：`--full` 一键恢复全量原文/完整 JSON 大包，`--full-world`/`--full-recent`/`--full-events` 单独恢复某块，`--budget N` 自定义预算，`--stats` 打印各板块字数与 token 估算。拿到精简包后应按路径+段号定点 Read，禁止再全量重读所有设定/人物/正文把省下的 token 花回去。
 - **新名词/术语首现解释账本（`terms.jsonl`）**：专治“设定文档里写了、模型知道，正文第一次冒出来却不解释（如星元、星兽、破限），读者看懵”。自动从正文计算真实首现位置（支持别名与防子串误伤 `exclude_patterns`），强校验首现当章就近解释引文（≥8字连续原文、段号区间、窗口含词）与读者一句话定义 `reader_definition`；跨章延后解释须作者批准（`author_approved: true`）并受兑现期限约束。配套 `terms` 命令提供账本检查、客观首现 `--autofill` 回填与草稿首现窗口预检 `--draft`；`promote` 原子合并章节卡 `new_terms` 并对未解释首现词自动回滚。
 - **未登录私造新词自动发现（防 AI 顺手发明“淬体液”）**：模型常会写出设定里根本没有、却听着很合理的新名词（如设定只有“淬体剂”，正文写成“淬体液”），这类词既不在设定候选词里，模型也不会主动在 `new_terms` 申报。本 skill 直接从正文用“类别后缀字+命名句式”抽取候选并比对先前正史、设定语料与术语账本；设定里没有的疑似私造词在 `promote` 默认硬拦截并整体回滚（可配 `coined_term_gate`），附带近似已有词提示；`terms --draft` 无需 `--term` 也会自动列出，`--strict-draft` 可直接报错退出。
@@ -37,6 +39,7 @@
 根据定稿正文补建章节卡、人物状态和伏笔账本
 检索相关记忆并续写第181章
 检查这一章是否虚构了过往情节
+对第22—24章草稿做一次普通读者视角的盲读阅读审校
 ```
 
 ## 快速开始
@@ -85,7 +88,18 @@ python scripts/novel_memory.py promote "/path/to/your/novel" \
   --update-outline
 ```
 
-若覆盖已有正史，旧正文先备份至 `manuscript/revisions/`；若漏更新出场角色 `last_appearance`、章节卡 `new_terms` 未在账本登记、本章检出疑似私造未登记新名词（`coined_term_gate` 默认 `error`）或入账后 `validate` 报错（含新首现术语未解释），所有改动自动回滚。`new_terms` 既支持术语名字符串（须已在 `terms.jsonl`），也支持直接写 `{term, reader_definition, explanation}` 对象由 `promote` 一并原子合并入账。
+默认不留 `manuscript/revisions/` 旧稿备份副本（免备份纪律）；若漏更新出场角色 `last_appearance`、章节卡 `new_terms` 未在账本登记、本章检出疑似私造未登记新名词（`coined_term_gate` 默认 `error`）或入账后 `validate` 报错（含新首现术语未解释），所有改动自动回滚。`new_terms` 既支持术语名字符串（须已在 `terms.jsonl`），也支持直接写 `{term, reader_definition, explanation}` 对象由 `promote` 一并原子合并入账。若新事件取代了旧状态事件，可在新事件（或卡片顶层）加 `"supersedes": ["EV-..."]` 让 `promote` 同事务把旧事件 `currency` 标为 `superseded`。
+
+### 4.5 人物历史冷库与保鲜维护（`maintain`）
+
+```bash
+# 把超出窗口的 state_history/knowledge（默认留 20 条）与 source_refs（默认留 30 条）外置到 memory/character_history/
+python scripts/novel_memory.py maintain "/path/to/your/novel"
+# 预演（只打印将外置多少与卫生提示，不写盘）
+python scripts/novel_memory.py maintain "/path/to/your/novel" --dry-run --keep 15
+```
+
+幂等可重复运行；`validate` 会自动合并冷库做外键与 `last_appearance` 校验。检索事件或人物早期历史时请用 `build-context --keyword` 或 Grep 定点查，不要全量 Read `events.jsonl` 或 `memory/character_history/` 文件。
 
 ### 5. 新名词/术语首现与读者解释检查（`terms`）
 
@@ -118,8 +132,9 @@ memory/
   project.json
   chapter_cards/             # 每章结构化章节卡
   summaries/                 # 分层摘要
-  characters/                # 人物当前状态与历史
-  events.jsonl               # 事件流水账
+  characters/                # 人物当前状态与近期历史（窗口由 maintain 维护）
+  character_history/         # 人物超窗历史冷库（maintain 外置）
+  events.jsonl               # 事件流水账（含 durability/currency 生命周期字段）
   foreshadowing.jsonl        # 伏笔与未结关系
   terms.jsonl                # 术语/设定名词账本（读者定义与首现解释引文）
   world/                     # 世界设定
@@ -152,7 +167,9 @@ memory/
 
 初始化项目时，这些模板会复制到小说的 `memory/templates/`。
 
-## 运行测试
+## 代码结构与运行测试
+
+`scripts/novel_memory.py` 为薄入口（保留原 CLI 参数及 `novel_memory.<attr>` 调用兼容），核心实现拆分为 `scripts/novel_mem/` 下 18 个业务模块（含纯正文盲审索引 `blind_index.py` 与生命周期/冷库模块 `lifecycle.py`，单文件 ≤500 行、单函数 ≤100 行）。测试按领域拆为 `scripts/test_*.py`（共 65 个用例），共享 fixture 与基类集中在 `scripts/nm_test_support.py`。
 
 ```bash
 python -m unittest discover -s scripts -p "test_*.py" -v
@@ -172,4 +189,5 @@ python -m unittest discover -s scripts -p "test_*.py" -v
 ## 批量续写省 token 工具（2026-12-24）
 
 - `build-context <root> --chapters 19-21`：一次生成覆盖多章的共享上下文包（自动把本批细纲角色名与术语并入检索关键词），避免逐章重复打包。
-- `check-draft <root> --draft ... [--new-term 词 ...] [--write-qc-report ...] [--suggestions-out ...] [--strict]`：一条命令完成自动拆章、字数/质检/去味/钩子复刻评分、红线与私造词检查、跨章顺序术语首现验证，并自动生成可直接过 `inspect_terms` 强校验的 `new_terms` JSON 与完整 Markdown 质检报告。详见 `SKILL.md`《批量续写 2—4 章极速路径》与阈值速查表。
+- `check-draft <root> --draft ... [--new-term 词 ...] [--write-qc-report ...] [--suggestions-out ...] [--strict]`：一条命令完成自动拆章、字数/质检/去味/钩子复刻评分、红线与私造词检查、跨章顺序术语首现验证，并自动生成可直接过 `inspect_terms` 强校验的 `new_terms` JSON 与质检摘要。详见 `SKILL.md`《批量续写 2—4 章极速路径》与阈值速查表。
+- `reader-audit <root> --draft ... [--chapters A-B] [--recent-full N] [--budget 48000] [--force]`（别名 `blind-review`）：生成普通读者视角盲审包（默认 `context/盲读审校包_第A-B章.md`），不读大纲、设定、摘要或任何账本；默认以 48000 字符硬预算装入紧凑时间轴、最近全文、逐章代表原句、正史零命中候选提示与锚点首末/规则/数字原句证据，包体不随总章数膨胀（`--budget 0` 不限预算）；**必须**把终端打印的派发提示交给干净只读子代理（或新会话）执行盲审（报告单条硬限 180 字/顶格 200 字、只给结论与段号短引、同源合并），再由主会话做二次裁决（真穿帮改、后文伏笔报作者、误报驳回）。详见 `SKILL.md`《阅读审校（读者盲审）流程》。
