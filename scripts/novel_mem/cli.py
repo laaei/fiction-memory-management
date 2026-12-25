@@ -225,6 +225,7 @@ def _cmd_reader_audit(args: argparse.Namespace) -> int:
     print('物理排除核对：脚本只读取前序正史正文、目标草稿与文件名位数配置；未读取大纲、设定集、章节卡或任何账本。')
     print('【干净子代理派发提示（复制给新 Agent / 新会话即可）】')
     print(dispatch)
+    print('工作流提醒：创作后默认自动进入“盲审→主会话二次裁决修订→check-draft/validate 复检→新一轮盲审”闭环；最多 3 轮、争取第 2 轮收工（第 2 轮无新增 A 级硬伤且质检 PASS 即收）。每轮须换全新只读子代理，loop 结束后统一删除盲审包。')
     if args.json:
         print(json.dumps({'pack_path': str(out_p.resolve()), 'chars': info['chars'], 'budget': args.budget, 'pack_stats': st, 'zero_hit_candidates': info.get('zero_hit_candidates', []), 'whitelist_paths': info['whitelist_paths'], 'canon_grep_dir': info['canon_grep_dir'], 'dispatch_prompt': dispatch}, ensure_ascii=False, indent=2))
     return 0

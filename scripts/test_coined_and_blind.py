@@ -186,6 +186,7 @@ class ReaderBlindAuditTests(NmInitBase, unittest.TestCase):
         self.assertIn('DRAFT_OK_4', txt)
         self.assertNotIn('OUTLINE_SECRET', txt)
         self.assertIn('硬顶200字', buf.getvalue())
+        self.assertIn('最多 3 轮', buf.getvalue())
         with mock.patch('sys.argv', argv), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code2 = novel_memory.main()
         self.assertEqual(code2, 1)
