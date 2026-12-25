@@ -259,3 +259,37 @@ CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--fu
 - 回滚保护：写入后若发现任何出场人物档案缺失或 `last_appearance < 本章`（且未显式加 `--allow-unupdated-characters`）、`new_terms` 未在 `terms.jsonl` 登记，或 `validate_project` 报任何 error（包括本章新首现术语未解释），自动还原所有被改文件并删除本次新增文件。
 - 细纲同步硬约束：已有 `canon_text` 正史正文与章节卡的章节，细纲状态必须是 `canon_text`；细纲标 `canon_text` 的行必须有对应正史文件。违反即 `validate` 报错。
 - 生命周期支持：`promote` 支持事件级与卡片顶层 `supersedes` 原子退役旧事件（详见第 5 节）与事件 `durability`/`currency` 字段落盘。`promote` 本身不改动人物档案（避免回滚范围扩大），人物历史冷库外置由定稿闭环里的 `maintain` 命令独立幂等执行。
+
+### 9.3 批量一键定稿（`promote-batch`）紧凑输入规范
+
+推荐定稿入口：`python scripts/novel_memory.py promote-batch <root> --input drafts/promote_batch.json`（也可用 `novel_memory.promote_batch(root, input_path_or_dict, ...)` 直接调用）。设计目标是把段号定位、人物/伏笔账本同步、快照/摘要/上下文/维护收尾等机械工作全部下沉给脚本，避免模型手写临时 Python 脚本或把同一事实抄写多遍。CLI 返回精简文本报告。
+
+**顶层字段**：
+- `chapters`（必填，非空数组）：每章一个对象，`chapter` 为正整数且不可重复（脚本自动按章号升序处理）。
+- `character_profiles`（或别名 `new_characters`，可选对象）：键为已有角色姓名/别名/`CH-ID`（合并资料），或未见过的新角色姓名（自动分配未占用的 `CH-NNNN`）或指定的新 `CH-NNNN`（须同时给 `name`）。值支持 `name`、`aliases`、`profile`、`speech_style`、`speech_example`、`current_state`、`relationships`、`ties`/`unresolved_ties`、`first_appearance`。
+- `snapshot`（可选对象）：基于当前最新 `state/*.json` 克隆后 deep-merge（`chapter`/`status`/`pending_loops` 由脚本托管不接受覆盖；`patch` 子对象也会 deep-merge；`time` 不传则取最新章卡 `time_end`/`time_start`）。
+- `summary_note`（可选字符串）：写入当前区间摘要头部“区间主线”要点。
+- `context_characters` / `context_keywords`（可选字符串数组）：透传给下一批 `build_context` 的额外角色与关键词（可替代文件里自动提取的细纲关键词做补充）。
+- `context_span`（可选整数，默认取 `project.json` 的 `next_context_span` 或 **3**）：预生成的下一批共享上下文覆盖章数。默认 3 时生成 `context/第{最新章+1}-{最新章+3}章_基础上下文.md`（内部调用 `build_context(..., batch_end=起始+span-1)`，即 `build-context --chapters A-B` 的多章共享包，细纲关键词/出场角色/术语覆盖整批）；传 `1` 则生成 `context/第{最新章+1}章_基础上下文.md` 单章包。CLI `--context-span N` 优先于 JSON 与配置。
+
+**`chapters[i]` 字段**：
+- `chapter_file`（可选）：单章或多章草稿 `.md` 路径（相对项目根或绝对路径）。支持多章合写文件——脚本按 `# 第X章` 标题自动拆出目标单章交给 `promote`；省略时在 `drafts/**/*.md` 中唯一定位该章。
+- `title`、`summary`、`pov`、`time_start`、`time_end`、`location`（均可选）：`title` 省略时取首行标题去掉“第X章”前缀；`summary` 省略时用本章各事件 `fact` 以“；”拼接；`pov` 支持姓名自动转 CH-ID。
+- `participants`（可选）：姓名/别名/CH-ID 数组；省略时按所有人物档案的 `name`（长度≥1）与 `aliases`（长度≥2）扫描正文自动生成 CH-ID 列表（排除标题行）。纯路人/群体称谓请写进 `summary`，不要写进 `participants`。
+- `events`（必填，建议 2—5 条跨章持久事实）：每项必含非空 `fact` 与连续原文 `quote`（禁 `…`/`...` 拼接）；`id` 省略时为 `EV-{ch:06d}-{seq:02d}`；`paragraphs` 省略时按 `quote` 在定稿正文非空行（含 `# 标题` 从 1 计）自动定位单段或跨段最小区间（定位不到立即报错）；显式给 `paragraphs` 时强校验引文确实落在该区间内。`participants` 省略继承本章 `participants`；`status` 固定 `canon_text`，`source.path` 固定 `manuscript/chapters/{ch:06d}.md`。`durability`、`currency`、`supersedes`、`tags` 等原事件字段原样支持；`causes`/`consequences`/`supersedes` 支持本章整数序号自动展开。
+- 本章事件序号简写：凡 `causes`、`consequences`、`supersedes`、`source_event_ids`、`about_event_id`、`foreshadowing.events`、`payoff_event_id` 中的整数（或纯数字字符串）均解析为本章 `EV-{ch:06d}-{n:02d}`（越界报错），非数字字符串（如 `EV-000024-05`）原样作为既有事件 ID 引用。
+- `characters`（可选对象）：键为角色姓名/别名/CH-ID，值为更新对象：
+  - `current_state` 或 `state` 子对象 + 任何非保留顶层键：合并进人物 `current_state`，自动写入卡片 `state_changes`（含 `before`/`after`/`source_event_ids`）与人物 `state_history`（`{chapter, field, value, source_event_ids}`，每字段一条）；默认 `source_event_ids` 取该角色在本章作为参与人的事件（无则本章末条事件），可用 `source_event_ids` 覆盖。
+  - `ties` 或 `unresolved_ties`：整体替换该角色 `unresolved_ties`；条数超过 `max_character_ties_warn`（默认 8）在写盘前直接报错。
+  - 其他保留键：`history_note`（追加一条叙事型 `state_history`）、`state_history`（显式追加）、`knowledge`、`relationships`（按 `(target, type)` 合并，`target` 支持姓名转 ID）、`profile`、`aliases`、`speech_style`、`speech_example`、`name`、`first_appearance`、`last_appearance`。
+  - 值若为字符串而非对象，视为 `history_note` 简写。未声明的新角色若在此直接带 `profile`/`aliases`/`name` 也会自动建档，否则报“未识别人物”防手滑打错名字生成重复档案。
+- `state_changes` / `knowledge_changes`（可选，标准卡片格式）：`state_changes` 的 `character`/`entity_id` 支持姓名；与 `characters` 自动派生项按 `(entity_id, field)` 去重（显式项优先）。`knowledge_changes` 的 `character` 转 `character_id`，`note`/`fact` 描述同步写入人物 `knowledge`（同 `about_event_id + belief` 更新 `note` 而非重复堆积）。
+- `foreshadowing`（可选对象）与 `foreshadowing_changes`（可选数组）：`{"FS-0006": "推进说明"}` 或 `{"FS-0006": {"note": "...", "events": [3], "payoff_event_id": 4, "status": "resolved", "truth_status": "canon_text"}}`。自动追加 `development_event_ids`（去重）、`open`→`advanced`（给 `payoff_event_id` 自动转 `resolved` 除非已终结）、写 `notes`（超 `max_loop_notes_chars_warn` 默认 300 字报错），并生成卡片 `foreshadowing_changes`。`truth_status` 仅在显式给出时修改。`resolved` 必须有 `payoff_event_id`；当章转为 `resolved` 时自动从各人物 `unresolved_ties` 中剔除引用该伏笔 ID 的未闭合牵挂。
+- `new_terms`（可选数组）：支持术语名字符串（须已在 `terms.jsonl`）或对象 `{"term": "...", "reader_definition": "...", "quote": "正文≥8字连续解释原句"}`（也可把 `explanation` 写成原句字符串或标准 `explanation` 对象，支持 `explanation_mode`/`mode` 默认 `same_scene`、`paragraphs` 省略自动定位、`aliases`、`exclude_patterns`、`max_lag_paragraphs` 等）。整批入账后自动调用 `autofill_first_appearance` 回填客观 `first_appearance`，并由 `inspect_terms`/`validate` 严格核验解释窗口。
+- `open_questions`、`supersedes` 及其他标准卡片字段：原样保留进章节卡。
+
+**执行、回滚与收尾语义**：
+1. 先在内存完成拆草稿、事件段号定位、人物/伏笔/术语展开与条数卫生预检（此阶段不写任何项目文件）；随后备份 `memory/`、`outlines/`、`context/`、`drafts/` 全部文件字节与目标 `manuscript/chapters/*.md`（及 `--input` 文件）。
+2. 逐章先把“截至本章”的增量人物与伏笔账本写盘，再调用原生 `promote_chapter(..., update_outline=True, allow_unupdated_characters=False)`（因此每章落盘时账本绝不超前引用未来章事件，且原生 `last_appearance`、私造词、术语解释与 `validate` 硬闸全部生效），并核对正史与定稿文本逐字一致。
+3. 全部章成功后依次执行 `autofill_first_appearance` → 删除已定稿草稿（仅删 `drafts/` 下且文件内全部章节都在本批的草稿，清理空子目录）→ 写最新快照（`pending_loops` 仅含 `open`/`advanced`）→ 重建覆盖最新章的真实闭区间摘要（`memory/summaries/{start:06d}-{end:06d}.md`，删除同起点旧临时摘要；内容用 `- ` 要点行以便 `build-context` 压缩保留）→ 清理 `context/` 旧基础上下文与盲审包并预生成未来 `context_span` 章（默认 3 章）共享上下文（`context/第A-B章_基础上下文.md` 或单章 `第A章_基础上下文.md`，`context/` 只留 1 份，供下一批续写直接 Read 免重跑 `build-context`）→ `maintain` → `validate_project` + `audit_project`。
+4. 若收尾出现任何 `validate`/`audit` error，或出现调用前不存在的新增 `validate` warning（默认 `strict_warnings=True`），**恢复全部备份字节、删除本次新建文件、还原草稿与输入 JSON**，不留半截状态。成功后默认删除 `--input` 清单（`--keep-input` 保留）、默认删草稿（`--keep-drafts` 保留）。CLI 开关：`--keep-drafts`、`--keep-input`、`--keep-context`、`--no-context`、`--context-span N`、`--no-update-outline`、`--allow-coined-terms 词`（同 `promote` 须作者知情同意）、`--allow-new-warnings`（允许新增警告而不回滚）。

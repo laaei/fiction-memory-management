@@ -77,9 +77,17 @@ python scripts/novel_memory.py audit "/path/to/your/novel"
 `audit` 在此基础上给出非阻塞提醒：超过 `due_end` 仍未闭合的伏笔、未来 5 章进入窗口的伏笔、已定稿章节遗留的旧上下文缓存，以及后续 `planned` 细纲行速览。
 校验通过不等于语义连续性完全正确。人物动机、视角可知性、跨章赛程与赛制逻辑仍需按 `references/retrieval-and-audit.md` 审校。
 
-### 4. 事务式定稿入账（`promote`）
+### 4. 事务式定稿入账（`promote-batch` 一键批量 / `promote` 单章）
 
-当作者确认草稿定稿后，先写好该章完整章节卡并更新出场人物档案（含 `last_appearance`），再执行：
+**批量定稿推荐 `promote-batch`（一条命令全托管，零临时脚本）**：作者确认定稿后，只需写一份紧凑 JSON（各章 `fact`+连续原文 `quote`+可选 `summary`/`characters`/`foreshadowing`/`new_terms`/`character_profiles`/`snapshot`，字段与示例见 `references/memory-schema.md` §9.3 与 `SKILL.md`《定稿后写回》），段号定位、人物与伏笔账本同步、术语首现回填、快照、真实区间摘要、草稿清理、下一章上下文、`maintain`/`validate`/`audit` 全部自动完成，任一步失败整批字节级回滚：
+
+```bash
+python scripts/novel_memory.py promote-batch "/path/to/your/novel" \
+  --input drafts/promote_batch.json
+# 可选开关：--context-span N（预生成下一批上下文覆盖章数，默认 3，续写 3 章直接读 context/第A-B章_基础上下文.md） --keep-input（保留清单） --keep-drafts（保留草稿） --keep-context / --no-context
+```
+
+**单章/手工精细入账仍可用 `promote`**（默认行为与参数未改动）：先写好该章完整章节卡并更新出场人物档案（含 `last_appearance`），再执行：
 
 ```bash
 python scripts/novel_memory.py promote "/path/to/your/novel" \
@@ -189,5 +197,6 @@ python -m unittest discover -s scripts -p "test_*.py" -v
 ## 批量续写省 token 工具（2026-12-24）
 
 - `build-context <root> --chapters 19-21`：一次生成覆盖多章的共享上下文包（自动把本批细纲角色名与术语并入检索关键词），避免逐章重复打包。
-- `check-draft <root> --draft ... [--new-term 词 ...] [--write-qc-report ...] [--suggestions-out ...] [--strict]`：一条命令完成自动拆章、字数/质检/去味/钩子复刻评分、红线与私造词检查、跨章顺序术语首现验证，并自动生成可直接过 `inspect_terms` 强校验的 `new_terms` JSON 与质检摘要。详见 `SKILL.md`《写章节默认流程》第 4 节。
-- `reader-audit <root> --draft ... [--chapters A-B] [--recent-full N] [--budget 48000] [--force]`（别名 `blind-review`）：生成普通读者视角盲审包（默认 `context/盲读审校包_第A-B章.md`），不读大纲、设定、摘要或任何账本；默认以 48000 字符硬预算装入紧凑时间轴、最近全文、逐章代表原句、正史零命中候选提示与锚点首末/规则/数字原句证据，包体不随总章数膨胀（`--budget 0` 不限预算）。**创作后自动执行**（也可单独审正史）：把终端打印的派发提示交给**每轮全新的干净只读子代理**（或新会话）执行盲审（单条 ≤180 字/顶格 200 字），主会话二次裁决后局部修订并复检，循环**最多 3 轮、争取第 2 轮收工**。详见 `SKILL.md`《写章节默认流程》第 5 节与 `references/retrieval-and-audit.md` §8.6。
+- `check-draft <root> --draft ... [--new-term 词 ...] [--strict] [--with-validate]`：一条命令完成自动拆章、字数/质检/去味/钩子复刻评分、红线与私造词检查、跨章顺序术语首现验证，未过时一次列出全部超长对话原句及带段号的禁词/元话语/拉丁字母/去味定位清单（可直接局部 `Edit`，免反复 Read 草稿）。加 `--with-validate` 同次运行并合并打印 `validate` 结果（`--strict` 下 validate 有错误也返回 1）。详见 `SKILL.md`《写章节默认流程》第 4 节。
+- `excerpt <root> --ref 章:段[,章:起-止] [--draft 草稿...]`：按非空段号（含标题从 1 计，与盲审包一致）一次批量提取原句；给 `--draft` 时本批草稿章取草稿（标 `[稿]`），其余章自动取正史（标 `[史]`）。供盲审报告二次裁决批量核证，替代多次 Grep 或整章 Read。
+- `reader-audit <root> --draft ... [--chapters A-B] [--recent-full N] [--budget 48000] [--force]`（别名 `blind-review`）：生成普通读者视角盲审包（默认 `context/盲读审校包_第A-B章.md`），不读大纲、设定、摘要或任何账本；包内自带完整阅读边界与报告格式规则，终端打印精简派发提示。**创作后自动执行**（也可单独审正史）：把终端打印的派发提示交给**每轮全新的干净只读子代理**（或新会话）执行盲审（单条 ≤180 字/顶格 200 字，主会话不 Read 盲审包），主会话用 `excerpt` 核证后二次裁决、局部修订并 `--with-validate` 复检，循环**最多 3 轮、争取第 2 轮收工**。详见 `SKILL.md`《写章节默认流程》第 5 节与 `references/retrieval-and-audit.md` §8.6。

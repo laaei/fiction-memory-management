@@ -19,6 +19,17 @@ def build_parser() -> argparse.ArgumentParser:
     promote_parser.add_argument('--update-outline', action='store_true', help='同时将 outlines/ 中该章 draft/planned 状态改为 canon_text')
     promote_parser.add_argument('--allow-unupdated-characters', action='store_true', help='跳过出场角色 last_appearance 必须更新到本章的检查（仅限纯路人章）')
     promote_parser.add_argument('--allow-coined-terms', action='append', default=[], help='本次入账临时豁免的疑似新造词（可重复传；须作者知情同意，仅本次有效，真设定仍须补 terms.jsonl 与解释）')
+    pb_parser = subparsers.add_parser('promote-batch', help='批量一键定稿：一份紧凑 JSON 自动展开卡片/段号/人物与伏笔账本，顺序事务入账并自动收尾快照/摘要/上下文/maintain/validate/audit（失败整批回滚）')
+    pb_parser.add_argument('root', type=Path)
+    pb_parser.add_argument('--input', type=Path, required=True, help='紧凑批量定稿 JSON 路径（成功默认删除该中间清单，失败保留以便修正重跑）')
+    pb_parser.add_argument('--keep-drafts', action='store_true', help='保留已定稿草稿文件（默认删除 drafts/ 下已全批定稿的草稿）')
+    pb_parser.add_argument('--keep-input', action='store_true', help='成功后保留 --input 清单文件（默认成功即删除，失败始终保留）')
+    pb_parser.add_argument('--keep-context', action='store_true', help='保留 context/ 下旧上下文缓存与盲审包（默认清理）')
+    pb_parser.add_argument('--no-context', action='store_true', help='不为下一批生成 build-context 缓存（仍按规则清理旧缓存）')
+    pb_parser.add_argument('--context-span', type=int, help='预生成下一批上下文覆盖章数（默认取 project.json next_context_span 或 3，生成第A-B章_基础上下文.md；传 1 生成单章包）')
+    pb_parser.add_argument('--no-update-outline', action='store_true', help='不自动把细纲对应行 draft/planned 翻为 canon_text（默认翻转）')
+    pb_parser.add_argument('--allow-coined-terms', action='append', default=[], help='本次整批临时豁免的疑似新造词（须作者知情同意，同 promote）')
+    pb_parser.add_argument('--allow-new-warnings', action='store_true', help='允许整批收尾后出现新增 validate 警告（默认新增警告即整批回滚以保 0 新增警告）')
     audit_parser = subparsers.add_parser('audit', help='运行 validate 并输出伏笔窗口、旧缓存与后续细纲衔接审校提醒')
     audit_parser.add_argument('root', type=Path)
     mt_parser = subparsers.add_parser('maintain', help='人物超窗历史/认知/出处外置冷库（幂等），并报告超长未结牵挂与伏笔备注')
@@ -66,7 +77,13 @@ def build_parser() -> argparse.ArgumentParser:
     cd_parser.add_argument('--write-qc-report', type=Path, help='把完整 Markdown 质检报告直接写到指定路径（无需模型手写表格）')
     cd_parser.add_argument('--suggestions-out', type=Path, help='把各章 new_terms 建议 JSON 写到指定文件')
     cd_parser.add_argument('--strict', action='store_true', help='存在硬性问题时返回退出码 1')
+    cd_parser.add_argument('--with-validate', action='store_true', help='同次运行 validate 并合并打印结果（免单独再跑一条 validate）；--strict 下 validate 有错误也返回 1')
     cd_parser.add_argument('--json', action='store_true', help='额外以 JSON 输出完整摘要（默认只输出紧凑文本报告）')
+    ex_parser = subparsers.add_parser('excerpt', help='按 章:段号 批量提取精确非空段原句（可混取草稿与正史，替代反复 Grep/整章 Read）')
+    ex_parser.add_argument('root', type=Path)
+    ex_parser.add_argument('--ref', action='append', required=True, help='如 --ref 24:47 --ref 25:12-15，或一次传 --ref 24:47,25:12（段号含标题从1计）')
+    ex_parser.add_argument('--draft', nargs='+', type=Path, help='可选草稿路径：本批草稿章号优先取草稿段号，其余章号自动取正史段号')
+    ex_parser.add_argument('--max-chars', type=int, default=240, help='单段原句最大输出字符数（默认 240）')
     ra_parser = subparsers.add_parser('reader-audit', aliases=['blind-review'], help='生成普通读者视角盲读审校包（只含正史正文与待审稿，物理排除大纲/设定/账本；须配干净子代理使用）')
     ra_parser.add_argument('root', type=Path)
     ra_parser.add_argument('--draft', type=Path, nargs='+', help='待审草稿路径（单章多文件或单文件多章自动拆章；与 --chapters 二选一）')
@@ -106,6 +123,20 @@ def _cmd_promote(args: argparse.Namespace) -> int:
     for message in promote_chapter(args.root, card_p, chap_p, args.update_outline, args.allow_unupdated_characters, allow_coined_terms=args.allow_coined_terms):
         print(message)
     return 0
+
+def _cmd_promote_batch(args: argparse.Namespace) -> int:
+    from .promote_batch import format_promote_batch_report, promote_batch
+    inp = args.input if args.input.is_absolute() else args.root.resolve() / args.input
+    res = promote_batch(
+        args.root, inp, keep_drafts=args.keep_drafts, keep_input=args.keep_input,
+        keep_context=args.keep_context, build_next_context=not args.no_context,
+        update_outline=not args.no_update_outline, allow_coined_terms=args.allow_coined_terms,
+        strict_warnings=not args.allow_new_warnings, context_span=args.context_span,
+    )
+    for line in format_promote_batch_report(res):
+        print(line)
+    return 0
+
 
 def _cmd_maintain(args: argparse.Namespace) -> int:
     from .lifecycle import maintain_project
@@ -155,12 +186,20 @@ def _cmd_build_context(args: argparse.Namespace) -> int:
 
 def _cmd_check_draft(args: argparse.Namespace) -> int:
     from .draft import run_check_draft
-    summary, report = run_check_draft(args.root, args.draft, extra_new_terms=args.new_term, min_chars=args.min_chars, max_chars=args.max_chars, max_dialog_chars=args.max_dialog_chars, qc_min_score=args.qc_min_score, write_qc_report=args.write_qc_report, suggestions_out=args.suggestions_out)
+    summary, report = run_check_draft(args.root, args.draft, extra_new_terms=args.new_term, min_chars=args.min_chars, max_chars=args.max_chars, max_dialog_chars=args.max_dialog_chars, qc_min_score=args.qc_min_score, write_qc_report=args.write_qc_report, suggestions_out=args.suggestions_out, with_validate=args.with_validate)
     print(report)
     if args.json:
         print(json.dumps(summary, ensure_ascii=False))
     if args.strict and (not summary['ok']):
         return 1
+    return 0
+
+
+def _cmd_excerpt(args: argparse.Namespace) -> int:
+    from .excerpt import excerpt_paragraphs
+    root = args.root.resolve()
+    drafts = [(p if p.is_absolute() else root / p).resolve() for p in args.draft] if args.draft else None
+    print(excerpt_paragraphs(root, args.ref, draft_paths=drafts, max_chars=args.max_chars), end='')
     return 0
 
 def _cmd_terms(args: argparse.Namespace) -> int:
@@ -218,14 +257,12 @@ def _cmd_reader_audit(args: argparse.Namespace) -> int:
         raise ValueError(f'盲审包已存在：{out_p}；如需覆盖请加 --force，或直接读取该路径')
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(info['content'], encoding='utf-8')
-    dispatch = f'你是只读审校员，从现在起做一个普通追更读者。第一步请完整 Read 盲读审校包：{out_p.resolve()}\n严格遵守包内阅读边界节：严禁打开 memory/（含设定集、章节卡、人物档案、事件/伏笔/术语账本）、outlines/、项目根目录设定文档（如选题创作总案）、context/ 下其他上下文包以及未列入待审清单的其他草稿。阅读顺序：先顺读包内前情时间轴、最近全文、前情速览与待审稿全文，凭第一感记下直觉疑点，再查跨章证据附录。包外 Grep 查正史原文时，path 参数只准用 {info['canon_grep_dir']}（绝不准设为项目根目录），且只用 output_mode=content、head_limit≤25、上下文行≤1；确需 Read 时只准读待审起点之前的正史章节并带 offset/limit（limit≤20），严禁整章通读，更不准把晚于读者边界的章节当已知信息。按包内报告格式节直接在回复里输出 A/B/C 三级读者盲审报告：保留①位置段号短引②读者第一感受③查证依据④修改方向四要素，但每条总字数≤180字、硬顶200字（标题≤18字、引文≤18字且不堆多段引文、②≤35字一句话、③≤45字、④≤40字只给一个改法），总评≤60字、整份≤3000字；真实疑点鼓励多列条数，但严禁写推理过程、连续反问、二选一长方案或重复背景，同源疑点合并成一条列多个段号。不要创建或修改任何文件。读完审完你的任务即结束。'
+    dispatch = f'你是只读审校员，从现在起做一个普通追更读者，全程只读、不要创建或修改任何文件。第一步请完整 Read 盲读审校包：{out_p.resolve()}\n严格遵守包内第〇节阅读边界与第六节报告格式（严禁打开 memory/、outlines/、项目设定文档、context/ 下其他文件及未列入清单的草稿；包外 Grep 仅限 {info['canon_grep_dir']} 且 output_mode=content、head_limit≤25、上下文行≤1；Read 仅限章号<{info['first_chapter']} 的正史且带 offset/limit，limit≤20，严禁整章通读或把更晚章节当已知信息）。先顺读包内第一至四节凭第一感记疑点，再查证据附录与定点回查，最后按包内报告格式节直接在回复里输出 A/B/C 三级报告（①位置②感受③依据④方向四要素，每条硬顶200字、总评≤60字、整份≤3000字），读完审完任务即结束。'
     st = info.get('pack_stats', {})
-    print(f'已生成盲读审校包：{out_p.resolve()}（{info['chars']} 字符，约 {info['estimated_tokens']} tokens；预算上限 {args.budget if args.budget > 0 else "不限"}）')
-    print(f'内容构成：前序正史 {info['prior_canon_count']} 章（最近全文 {len(info['recent_full_chapters'])} 章）；逐章速览 {st.get('digest_chapters', 0)} 章；首末原句对照 {st.get('overview_anchors', 0)} 组；高信号补证原句 {st.get('detail_quotes', 0)} 条；零命中候选词 {len(info.get('zero_hit_candidates', []))} 个。')
-    print('物理排除核对：脚本只读取前序正史正文、目标草稿与文件名位数配置；未读取大纲、设定集、章节卡或任何账本。')
+    print(f'已生成盲读审校包：{out_p.resolve()}（{info['chars']} 字符，预算上限 {args.budget if args.budget > 0 else "不限"}；前序正史 {info['prior_canon_count']} 章/近 {len(info['recent_full_chapters'])} 章全文；零命中候选词 {len(info.get('zero_hit_candidates', []))} 个；未读取任何大纲/设定/账本）')
     print('【干净子代理派发提示（复制给新 Agent / 新会话即可）】')
     print(dispatch)
-    print('工作流提醒：创作后默认自动进入“盲审→主会话二次裁决修订→check-draft/validate 复检→新一轮盲审”闭环；最多 3 轮、争取第 2 轮收工（第 2 轮无新增 A 级硬伤且质检 PASS 即收）。每轮须换全新只读子代理，loop 结束后统一删除盲审包。')
+    print('盲审闭环：每轮换全新只读子代理（严禁 resume/复用或喂上轮报告）；最多 3 轮、争取第 2 轮收工（无新增 A 级硬伤且质检 PASS 即收）；loop 结束后删除本盲审包。')
     if args.json:
         print(json.dumps({'pack_path': str(out_p.resolve()), 'chars': info['chars'], 'budget': args.budget, 'pack_stats': st, 'zero_hit_candidates': info.get('zero_hit_candidates', []), 'whitelist_paths': info['whitelist_paths'], 'canon_grep_dir': info['canon_grep_dir'], 'dispatch_prompt': dispatch}, ensure_ascii=False, indent=2))
     return 0
@@ -233,7 +270,7 @@ def _cmd_reader_audit(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    handlers = {'init': _cmd_init, 'validate': _cmd_validate, 'promote': _cmd_promote, 'maintain': _cmd_maintain, 'audit': _cmd_audit, 'build-context': _cmd_build_context, 'check-draft': _cmd_check_draft, 'draft-check': _cmd_check_draft, 'terms': _cmd_terms, 'reader-audit': _cmd_reader_audit, 'blind-review': _cmd_reader_audit}
+    handlers = {'init': _cmd_init, 'validate': _cmd_validate, 'promote': _cmd_promote, 'promote-batch': _cmd_promote_batch, 'maintain': _cmd_maintain, 'audit': _cmd_audit, 'build-context': _cmd_build_context, 'check-draft': _cmd_check_draft, 'draft-check': _cmd_check_draft, 'excerpt': _cmd_excerpt, 'terms': _cmd_terms, 'reader-audit': _cmd_reader_audit, 'blind-review': _cmd_reader_audit}
     try:
         handler = handlers.get(args.command)
         if handler is None:

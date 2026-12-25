@@ -47,11 +47,25 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
         qc_score -= 10
     qc_score = max(0, min(100, qc_score))
     fl_hits: list[str] = []
+    fl_hit_locs: list[str] = []
+    from bisect import bisect_right
+    para_entries: list[tuple[int, int]] = []
+    _pos = 0
+    _src_lines = lines[1:] if lines and lines[0].startswith('#') else lines
+    _base_i = 2 if lines and lines[0].startswith('#') else 1
+    for _oi, _ln in enumerate(_src_lines):
+        para_entries.append((_pos, _base_i + _oi))
+        _pos += len(_ln) + 2
+    _starts = [x[0] for x in para_entries]
     fl_weight = 0
     for pat, kind, weight in _FLAVOR_RULES:
         matches = list(re.finditer(pat, body_text, re.M))
         for m in matches:
             fl_hits.append(f'{kind}:{m.group(0)[:24]}')
+            _mi = m.start(2) if kind == '超长段落' and m.lastindex and m.lastindex >= 2 else m.start()
+            _bi = max(0, bisect_right(_starts, _mi) - 1)
+            _pidx = para_entries[_bi][1] if para_entries else 1
+            fl_hit_locs.append(f'段{_pidx} {kind}:「{m.group(0).strip()[:30]}」')
         fl_weight += sum((weight for _ in matches))
     fl_dlg = 0
     for line in body_text.split('\n'):
@@ -79,20 +93,24 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
     hook_score = min(h_stars, 5) * 1.4 + min(pay_n, 2) * 1.0 + (0.5 if longest_par <= 200 else 0.0) + (0.5 if h_dialogs >= 3 else 0.0) - 0.3 * h_ai_cnt
     hook_score = round(max(0.0, min(10.0, hook_score)), 1)
     longest_hz = max((_cn_count(l) for l in lines), default=0)
-    return {'chars': body_cn, 'chars_with_title': all_cn, 'title_chars': all_cn - body_cn, 'dialog_ratio': round(dlg_ratio, 4), 'qc_score': qc_score, 'qc_ai_total': ai_total, 'qc_ai_hits': ai_hits, 'hook_end_signals': hook_types, 'long_para_ratio': round(long_ratio, 4), 'long_para_count': len(long_paras), 'flavor_score': flavor_score, 'flavor_hits': fl_hits, 'flavor_dlg': fl_dlg, 'hook_stars': h_stars, 'hook_score': hook_score, 'hook_payoffs': pay_n, 'hook_longest_par': longest_par, 'longest_para_hz': longest_hz}
+    return {'chars': body_cn, 'chars_with_title': all_cn, 'title_chars': all_cn - body_cn, 'dialog_ratio': round(dlg_ratio, 4), 'qc_score': qc_score, 'qc_ai_total': ai_total, 'qc_ai_hits': ai_hits, 'hook_end_signals': hook_types, 'long_para_ratio': round(long_ratio, 4), 'long_para_count': len(long_paras), 'flavor_score': flavor_score, 'flavor_hits': fl_hits, 'flavor_hit_locs': fl_hit_locs, 'flavor_dlg': fl_dlg, 'hook_stars': h_stars, 'hook_score': hook_score, 'hook_payoffs': pay_n, 'hook_longest_par': longest_par, 'longest_para_hz': longest_hz}
 
 def draft_redline_issues(lines: list[str], config: dict[str, Any], max_dialog_chars: int) -> list[str]:
     issues: list[str] = []
     body_items = [(i, l) for i, l in enumerate(lines, 1) if not (i == 1 and l.startswith('#')) and (not l.startswith('#'))]
-    meta_hits = [i for i, l in body_items if _META_DISCOURSE_RE.search(l)]
-    if meta_hits:
-        issues.append(f'元话语 {len(meta_hits)} 处（段号 {meta_hits[:5]}）')
+    meta_det = [(i, m.group(0)) for i, l in body_items for m in [_META_DISCOURSE_RE.search(l)] if m]
+    meta_paras = sorted({i for i, _ in meta_det})
+    if meta_paras:
+        prev = '、'.join(f'段{i}「{w}」' for i, w in meta_det[:6])
+        issues.append(f'元话语 {len(meta_det)} 处（{prev}）')
     banned = list(DEFAULT_DRAFT_BANNED_PHRASES) + [w for w in config.get('banned_phrases') or [] if w and w not in DEFAULT_DRAFT_BANNED_PHRASES]
     b_hits: list[str] = []
     for b in banned:
+        ps = [i for i, l in body_items if b in l]
         c = sum((l.count(b) for _, l in body_items))
         if c:
-            b_hits.append(f'{b}×{c}')
+            ps_s = ','.join(str(x) for x in ps[:4]) + ('…' if len(ps) > 4 else '')
+            b_hits.append(f'{b}×{c}[段{ps_s}]')
     if b_hits:
         issues.append(f'禁词命中：{'、'.join(b_hits[:10])}')
     ren_hits: list[str] = []
@@ -101,23 +119,63 @@ def draft_redline_issues(lines: list[str], config: dict[str, Any], max_dialog_ch
             s = max(0, m.start() - 6)
             ren_hits.append(f'段{idx}:{l[s:m.end() + 4]}')
     if ren_hits:
-        issues.append(f'AI“认”字表态腔 {len(ren_hits)} 处（改用点头/放话/张榜/具体动作）：{'；'.join(ren_hits[:4])}')
-    if config.get('ban_latin_in_body', False):
-        lat = re.findall('[A-Za-z]+', '\n'.join((l for _, l in body_items)))
-        if lat:
-            issues.append(f'拉丁字母 {len(lat)} 处（示例 {lat[:5]}）')
-    sep_cnt = sum((1 for _, l in body_items if re.match('^\\s*[-—]{3,}\\s*$', l)))
-    if sep_cnt:
-        issues.append(f'异常分隔线 {sep_cnt} 处')
+        issues.append(f'AI“认”字表态腔 {len(ren_hits)} 处（改用点头/放话/张榜/具体动作）：{'；'.join(ren_hits[:8])}')
+    lat_items = [f'段{idx}:{m.group(0)}' for idx, l in body_items for m in re.finditer('[A-Za-z]+', l)] if config.get('ban_latin_in_body', False) else []
+    if lat_items:
+        issues.append(f'拉丁字母 {len(lat_items)} 处（{'、'.join(lat_items[:10])}）')
+    sep_ps = [idx for idx, l in body_items if re.match('^\\s*[-—]{3,}\\s*$', l)]
+    if sep_ps:
+        issues.append(f'异常分隔线 {len(sep_ps)} 处（段号 {sep_ps[:10]}）')
     long_sents: list[str] = []
     for idx, l in body_items:
         for m in re.finditer('“([^”]+)”', l):
             for s in re.split('[。！？!?]', m.group(1)):
-                if len(s.strip()) > max_dialog_chars:
-                    long_sents.append(f'段{idx}:{s.strip()[:24]}…({len(s.strip())}字)')
+                st = s.strip()
+                if len(st) > max_dialog_chars:
+                    snip = st if len(st) <= 64 else st[:58] + '…'
+                    long_sents.append(f'段{idx}「{snip}」({len(st)}字)')
     if long_sents:
-        issues.append(f'对话单句超{max_dialog_chars}字 {len(long_sents)} 句：{'；'.join(long_sents[:3])}')
+        issues.append(f'对话单句超{max_dialog_chars}字 {len(long_sents)} 句（前8句，全量见下方定位清单）：{'；'.join(long_sents[:8])}')
     return issues
+
+
+def draft_fix_items(lines: list[str], config: dict[str, Any], max_dialog_chars: int, metrics: dict[str, Any], per_chapter_cap: int = 45) -> list[str]:
+    """Exhaustive compact per-location items (段号 + 精确原文片段) so model can Edit without re-reading draft."""
+    out: list[str] = []
+    body_items = [(i, l) for i, l in enumerate(lines, 1) if not (i == 1 and l.startswith('#')) and (not l.startswith('#'))]
+    for idx, l in body_items:
+        for m in _META_DISCOURSE_RE.finditer(l):
+            out.append(f'段{idx} 元话语「{m.group(0)}」')
+    banned = list(DEFAULT_DRAFT_BANNED_PHRASES) + [w for w in config.get('banned_phrases') or [] if w and w not in DEFAULT_DRAFT_BANNED_PHRASES]
+    for idx, l in body_items:
+        for b in banned:
+            c = l.count(b)
+            if c:
+                out.append(f'段{idx} 禁词「{b}」' + (f'×{c}' if c > 1 else ''))
+    for idx, l in body_items:
+        for m in _REN_AI_RE.finditer(l):
+            s = max(0, m.start() - 6)
+            out.append(f'段{idx} “认”字腔「{l[s:m.end() + 4]}」')
+    if config.get('ban_latin_in_body', False):
+        for idx, l in body_items:
+            for m in re.finditer('[A-Za-z]+', l):
+                out.append(f'段{idx} 拉丁字母「{m.group(0)}」')
+    for idx, l in body_items:
+        if re.match('^\\s*[-—]{3,}\\s*$', l):
+            out.append(f'段{idx} 异常分隔线')
+    for idx, l in body_items:
+        for m in re.finditer('“([^”]+)”', l):
+            for s in re.split('[。！？!?]', m.group(1)):
+                st = s.strip()
+                if len(st) > max_dialog_chars:
+                    snip = st if len(st) <= 78 else st[:72] + '…'
+                    out.append(f'段{idx} 超{max_dialog_chars}字对话：“{snip}”（{len(st)}字）')
+    for loc in metrics.get('flavor_hit_locs') or []:
+        out.append('去味 ' + loc)
+    if len(out) > per_chapter_cap:
+        extra = len(out) - per_chapter_cap
+        out = out[:per_chapter_cap] + [f'…本章另有 {extra} 条同类定位项省略（先改上方已列项再复检一次）']
+    return out
 
 def _extract_explain_sentences(line_text: str) -> list[str]:
     """Contiguous sentence substrings of original line (no character insertion/deletion inside)."""

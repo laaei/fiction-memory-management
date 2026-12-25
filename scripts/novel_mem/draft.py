@@ -5,7 +5,9 @@ import json
 import re
 from .coined import discover_coined_terms_in_text, extract_coined_candidates
 from .io import load_config, parse_draft_chapters, read_non_empty_lines
-from .qc import auto_reader_definition, auto_term_excludes, chapter_qc_metrics, draft_redline_issues, find_best_term_explanation
+from .qc import auto_reader_definition, auto_term_excludes, chapter_qc_metrics, draft_fix_items, draft_redline_issues, find_best_term_explanation
+
+_NON_LOC_PREFIXES = ('元话语', '禁词命中', 'AI“认”字表态腔', '拉丁字母', '异常分隔线', '对话单句超', '首现设定词')
 from .terms import inspect_terms
 from .terms_match import find_first_in_lines, try_compile_excludes
 
@@ -45,16 +47,26 @@ def _format_draft_stdout(results, summary, ok, hard_issues, avg_hook, min_c, max
             st = '解释OK' if tr['status'] == 'ok' else '【缺解释】'
             ex = f' 解释段{tr.get('exp_p')}' if tr['status'] == 'ok' else ''
             out_lines.append(f'  第{ch_n}章「{tr['term']}」首现段{tr['first_p']}{ex} {st}')
-    if hard_issues:
-        out_lines.append('待修清单（最多列前 15 条）：')
-        for h in hard_issues[:15]:
+    meta_hard = [f'第{r["chapter"]}章：{iss}' for r in results for iss in r['issues'] if not iss.startswith(_NON_LOC_PREFIXES)]
+    if avg_hook < 7.5:
+        meta_hard.append(f'批次平均钩子 {avg_hook} < 7.5')
+    if meta_hard:
+        out_lines.append(f'指标与规则问题（{len(meta_hard)} 条）：')
+        for h in meta_hard[:12]:
             out_lines.append(f'  - {h}')
-        if len(hard_issues) > 15:
-            out_lines.append(f'  …其余 {len(hard_issues) - 15} 条已省略（临时排查可加 --write-qc-report 落盘，看完即删）')
+        if len(meta_hard) > 12:
+            out_lines.append(f'  …其余 {len(meta_hard) - 12} 条指标问题省略（改完上方项复检即刷新）')
+    fix_all = [(r['chapter'], x) for r in results for x in r.get('fix_items') or []]
+    if fix_all:
+        out_lines.append(f'逐条定位清单（共 {len(fix_all)} 条，列前 80；段号含标题从1计，可按段号+原句片段直接局部 Edit，不必重读草稿全文）：')
+        for ch_n, item in fix_all[:80]:
+            out_lines.append(f'  - 第{ch_n}章 {item}')
+        if len(fix_all) > 80:
+            out_lines.append(f'  …其余 {len(fix_all) - 80} 条已省略（先改完上方项再复检一次）')
     new_cnt = sum((len(r['new_terms']) for r in results))
     if suggestions_out is not None and (new_cnt or declared_new):
         out_lines.append(f'new_terms 预填建议（{new_cnt} 词）已写入：{suggestions_out}（定稿前核对 reader_definition 一句话定义即可）')
-    elif new_cnt or declared_new:
+    elif new_cnt:
         sugg_compact = {str(r['chapter']): r['new_terms'] for r in results if r['new_terms']}
         out_lines.append(f'new_terms 预填 JSON（{new_cnt} 词，免落盘，核对 reader_definition 后直接并入章节卡）：')
         out_lines.append(json.dumps(sugg_compact, ensure_ascii=False))
@@ -79,6 +91,7 @@ def _check_draft_one_chapter(root, config, min_c, max_c, max_dlg, max_lag, qc_mi
     prior_lines = list(canon_all_lines) + prior_draft_lines
     new_terms_sugg: list[dict[str, Any]] = []
     term_rows: list[dict[str, Any]] = []
+    fix_items: list[str] = draft_fix_items(lines, config, max_dlg, m)
     check_targets: list[tuple[str, list[str], list[str], dict[str, Any] | None, bool]] = []
     for r in t_reports:
         entry = r['entry']
@@ -131,6 +144,7 @@ def _check_draft_one_chapter(root, config, min_c, max_c, max_dlg, max_lag, qc_mi
             exp = find_best_term_explanation(lines, term, aliases, first_p, max_lag, ch_num)
         if exp is None:
             issues.append(f'首现设定词「{term}」首现于第{first_p}段，但{max_lag}段窗口内未检出合格解释句，请补解释')
+            fix_items.append(f'段{first_p} 首现词「{term}」{max_lag}段窗口内缺解释句，需在附近补一两句通俗说明')
             term_rows.append({'term': term, 'chapter': ch_num, 'first_p': first_p, 'status': 'missing_explanation'})
         else:
             pr = exp['paragraphs']
@@ -154,10 +168,10 @@ def _check_draft_one_chapter(root, config, min_c, max_c, max_dlg, max_lag, qc_mi
         issues.append(msg)
         hard_issues.append(f'第{ch_num}章 {msg}')
     prior_batch_coined |= raw_words
-    results.append({'chapter': ch_num, 'title': chd['title'], 'path': chd['path'], 'metrics': m, 'issues': issues, 'term_rows': term_rows, 'new_terms': new_terms_sugg})
+    results.append({'chapter': ch_num, 'title': chd['title'], 'path': chd['path'], 'metrics': m, 'issues': issues, 'term_rows': term_rows, 'new_terms': new_terms_sugg, 'fix_items': fix_items})
     prior_draft_lines.extend(lines)
 
-def run_check_draft(root: Path, draft_paths: list[Path], extra_new_terms: list[str] | None=None, min_chars: int | None=None, max_chars: int | None=None, max_dialog_chars: int | None=None, qc_min_score: int=85, write_qc_report: Path | None=None, suggestions_out: Path | None=None) -> tuple[dict[str, Any], str]:
+def run_check_draft(root: Path, draft_paths: list[Path], extra_new_terms: list[str] | None=None, min_chars: int | None=None, max_chars: int | None=None, max_dialog_chars: int | None=None, qc_min_score: int=85, write_qc_report: Path | None=None, suggestions_out: Path | None=None, with_validate: bool=False) -> tuple[dict[str, Any], str]:
     root = root.resolve()
     config = load_config(root)
     chapters = parse_draft_chapters(draft_paths)
@@ -204,4 +218,18 @@ def run_check_draft(root: Path, draft_paths: list[Path], extra_new_terms: list[s
         suggestions_out.write_text(json.dumps(sugg_map, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if write_qc_report is not None:
         _write_draft_qc_md(write_qc_report, results, ok, avg_hook, hard_issues)
-    return (summary, _format_draft_stdout(results, summary, ok, hard_issues, avg_hook, min_c, max_c, max_dlg, suggestions_out, write_qc_report, declared_new))
+    report = _format_draft_stdout(results, summary, summary['ok'], hard_issues, avg_hook, min_c, max_c, max_dlg, suggestions_out, write_qc_report, declared_new)
+    if with_validate:
+        from .validate import validate_project
+        v_err, v_warn = validate_project(root)
+        summary['validate_errors'] = v_err
+        summary['validate_warnings'] = v_warn
+        summary['ok'] = bool(summary['ok']) and not v_err
+        report += f'validate 合并检查：{len(v_err)} 错误，{len(v_warn)} 警告\n'
+        for e in v_err[:5]:
+            report += f'  错误：{e[:180]}\n'
+        for w in v_warn[:5]:
+            report += f'  警告：{w[:180]}\n'
+        if not v_err and v_warn:
+            report += '  （仍有警告未清零，定稿盲审前请核对消除）\n'
+    return (summary, report)
