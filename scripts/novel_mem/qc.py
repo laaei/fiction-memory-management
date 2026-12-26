@@ -34,17 +34,15 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
     if all_cn < min_chars:
         qc_score -= 15
     if dlg_ratio < 0.2:
-        qc_score -= 15
+        qc_score -= 6
     elif dlg_ratio > 0.55:
         qc_score -= 8
     if ai_total > 3:
         qc_score -= min(30, (ai_total - 3) * 4)
     if long_ratio > 0.15:
         qc_score -= 10
-    if not hook_types:
-        qc_score -= 20
     if per_payoff > 800:
-        qc_score -= 10
+        qc_score -= 4
     qc_score = max(0, min(100, qc_score))
     fl_hits: list[str] = []
     fl_hit_locs: list[str] = []
@@ -73,7 +71,7 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
             fl_dlg += 1
     n_paras = max(1, len(paras))
     penalty = fl_weight + fl_dlg * 2
-    flavor_score = round(max(0.0, min(100.0, 100 - penalty * 100 / max(20, n_paras))), 1)
+    flavor_score = round(max(0.0, min(100.0, 100 - penalty * 3)), 1)
     clean = re.sub('[#*>`_~\\-]{1,}', ' ', body_text)
     clean = re.sub('\\s+', ' ', clean).strip()
     htail = clean[-200:] if len(clean) > 200 else clean
@@ -83,6 +81,7 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
         if any((kw in htail for kw in kws)) and n_st > h_stars:
             h_stars = n_st
     pay_n = sum((clean.count(kw) for kw in _HD_PAYOFF_KEYWORDS))
+    pay_tail = sum((htail.count(kw) for kw in _HD_PAYOFF_KEYWORDS))
     hp_paras = [p for p in re.split('\\n\\s*\\n', body_text) if p.strip()]
 
     def strip_len(s: str) -> int:
@@ -90,10 +89,52 @@ def chapter_qc_metrics(lines: list[str], min_chars: int, max_chars: int) -> dict
     longest_par = max((strip_len(p) for p in hp_paras), default=0)
     h_dialogs = len(re.findall('[“\\"][^”\\"]{1,60}[”\\"]', body_text))
     h_ai_cnt = sum((1 for p in _HD_AI_PATTERNS if re.search(p, clean)))
-    hook_score = min(h_stars, 5) * 1.4 + min(pay_n, 2) * 1.0 + (0.5 if longest_par <= 200 else 0.0) + (0.5 if h_dialogs >= 3 else 0.0) - 0.3 * h_ai_cnt
+    hook_score = min(h_stars, 5) * 1.2 + min(pay_tail, 1) * 1.0 + (0.5 if longest_par <= 200 else 0.0) + (0.5 if h_dialogs >= 3 else 0.0) - 0.3 * h_ai_cnt
     hook_score = round(max(0.0, min(10.0, hook_score)), 1)
     longest_hz = max((_cn_count(l) for l in lines), default=0)
-    return {'chars': body_cn, 'chars_with_title': all_cn, 'title_chars': all_cn - body_cn, 'dialog_ratio': round(dlg_ratio, 4), 'qc_score': qc_score, 'qc_ai_total': ai_total, 'qc_ai_hits': ai_hits, 'hook_end_signals': hook_types, 'long_para_ratio': round(long_ratio, 4), 'long_para_count': len(long_paras), 'flavor_score': flavor_score, 'flavor_hits': fl_hits, 'flavor_hit_locs': fl_hit_locs, 'flavor_dlg': fl_dlg, 'hook_stars': h_stars, 'hook_score': hook_score, 'hook_payoffs': pay_n, 'hook_longest_par': longest_par, 'longest_para_hz': longest_hz}
+    return {'chars': body_cn, 'chars_with_title': all_cn, 'title_chars': all_cn - body_cn, 'dialog_ratio': round(dlg_ratio, 4), 'qc_score': qc_score, 'qc_ai_total': ai_total, 'qc_ai_hits': ai_hits, 'hook_end_signals': hook_types, 'long_para_ratio': round(long_ratio, 4), 'long_para_count': len(long_paras), 'flavor_score': flavor_score, 'flavor_penalty': penalty, 'flavor_hits': fl_hits, 'flavor_hit_locs': fl_hit_locs, 'flavor_dlg': fl_dlg, 'hook_stars': h_stars, 'hook_score': hook_score, 'hook_payoffs': pay_n, 'hook_tail_payoffs': pay_tail, 'hook_longest_par': longest_par, 'longest_para_hz': longest_hz}
+
+_DIALOG_RULE_WORDS = ('积分', '种子位', '种子', '净胜', '直通', '序列', '排名', '适用边界', '模型', '胜率', '附加池', '名额', '资格')
+
+def dialog_style_hints(lines: list[str], per_chapter_cap: int = 14) -> list[str]:
+    """Non-blocking soft hints for robotic/AI-flavored dialogue (comma-chain parallelism, rule recital, stiff greeting)."""
+    out: list[str] = []
+    seen: set[tuple[int, str]] = set()
+
+    def add(idx: int, kind: str, frag: str) -> None:
+        key = (idx, kind)
+        if key in seen:
+            return
+        seen.add(key)
+        snip = frag if len(frag) <= 34 else frag[:32] + '…'
+        out.append(f'段{idx}「{kind}」：“{snip}”')
+
+    for idx, l in enumerate(lines, 1):
+        if l.startswith('#'):
+            continue
+        for m in re.finditer('“([^”]+)”', l):
+            qtext = m.group(1)
+            if re.match('^(你好|您好)[。！]?', qtext) and len(qtext) > 14:
+                add(idx, '客套开场+说明汇报，熟人交谈罕见', qtext)
+            for sent in re.split('[。！？!?]', qtext):
+                cs = [c.strip() for c in re.split('[，,；;]', sent) if c.strip()]
+                if len(cs) >= 4 and all(len(c) <= 11 for c in cs):
+                    add(idx, '四连逗号短分句排比链，切得过碎（合为自然句读，勿为压句号字数硬切）', sent)
+                    break
+                if len(cs) == 3:
+                    ls = [len(re.findall('[\\u4e00-\\u9fff]', c)) for c in cs]
+                    if all(4 <= n <= 9 for n in ls) and max(ls) - min(ls) <= 3 and (max(ls) - min(ls) <= 2 or re.search('[一二三四五六七八九十两0-9]', cs[0])):
+                        add(idx, '三连等长分句，句式过工整', sent)
+                        break
+            hits = sorted({w for w in _DIALOG_RULE_WORDS if w in qtext})
+            if len(hits) >= 2 and '？' not in qtext and not any(k in l for k in ('扩音器', '哨声', '裁判', '秩序册')):
+                add(idx, '单句塞入多项赛制数据词（' + '/'.join(hits[:3]) + '），像替旁白念说明书', qtext)
+        if any(k in l for k in ('从善如流', '不置可否地', '意味深长地')):
+            add(idx, '提示语AI套话', '从善如流/不置可否/意味深长')
+    if len(out) > per_chapter_cap:
+        extra = len(out) - per_chapter_cap
+        out = out[:per_chapter_cap] + [f'…另有 {extra} 条对白提示省略（先改已列项）']
+    return out
 
 def draft_redline_issues(lines: list[str], config: dict[str, Any], max_dialog_chars: int) -> list[str]:
     issues: list[str] = []

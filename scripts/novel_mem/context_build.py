@@ -3,11 +3,12 @@ from typing import Any
 from pathlib import Path
 import json
 import re
-from .context_sections import _fit_blocks_to_budget, _short_item, _top_level_section_sizes, annotate_loop, compact_character, compact_loop, format_event_compact, matching_event, resolve_characters, select_world_lines, source_excerpts, world_index_only_lines
+from .context_sections import _fit_blocks_to_budget, _short_item, _short_plain, _summary_excerpt, _top_level_section_sizes, annotate_loop, char_sort_key, collect_cover_summaries, compact_character, compact_loop, compact_value_map, format_event_compact, matching_event, resolve_characters, select_world_lines, source_excerpts, speech_brief, state_summary_line, world_index_only_lines
 from .io import chapter_path, compact_json, estimate_tokens, iter_jsonl, load_config, load_json, markdown_json, normalize_space, parse_outline_rows, read_text
 from .terms import inspect_terms
 from .terms_report import build_term_context_section
 from .lifecycle import EVENT_LIFECYCLE_NOTE, event_active_default, merge_character_with_cold, parse_event_recalls, summary_nav_line
+from .style import style_anchor_excerpt_versions
 
 def _ctx_outline_kw(root, config, chapter, end_chapter, lookahead, keywords, is_batch):
     t_reports, _, _, t_unintro_cands = inspect_terms(root, config)
@@ -84,22 +85,16 @@ def _ctx_summaries(root, previous, full, config):
             return joined
         cut = joined.rfind('\n', 0, cap)
         return joined[:cut if cut > 200 else cap].rstrip()
-    summaries: list[tuple[int, int, Path]] = []
-    for path in (root / 'memory' / 'summaries').glob('*.md'):
-        match = re.fullmatch('(\\d+)-(\\d+)', path.stem)
-        if match:
-            s_n, e_n = (int(match.group(1)), int(match.group(2)))
-            if s_n <= previous <= e_n:
-                summaries.append((s_n, e_n, path))
-    summaries.sort(key=lambda x: (x[1] - x[0], -x[1]))
+    summaries, covers_prev = collect_cover_summaries(root, previous)
+    fb_note = '（最近已结束区间摘要，其后章节见卡片速览）' if not covers_prev else ''
     if summaries:
         sum_budget = 999999 if full else max(900, int(config.get('summary_max_chars', 2000)))
         main_s, _, main_sp = summaries[0]
-        sum_v0.extend([f'### {main_sp.name}', '', read_text(main_sp).strip() if full else compress_summary(read_text(main_sp).strip(), sum_budget), ''])
+        sum_v0.extend([f'### {main_sp.name}{fb_note}', '', read_text(main_sp).strip() if full else compress_summary(read_text(main_sp).strip(), sum_budget), ''])
         if not full:
             sum_v0.append(f'> 原文路径：memory/summaries/{main_sp.name}')
-        sum_v1.extend([f'### {main_sp.name}', compress_summary(read_text(main_sp).strip(), 1100), f'（全文：memory/summaries/{main_sp.name}）', ''])
-        sum_v2.append(f'- 覆盖上一章的区间摘要：`memory/summaries/{main_sp.name}`（本包预算内未展开正文，需要时 Read 该文件）')
+        sum_v1.extend([f'### {main_sp.name}{fb_note}', compress_summary(read_text(main_sp).strip(), 1100), f'（全文：memory/summaries/{main_sp.name}）', ''])
+        sum_v2.extend([fb_note + '\n' if fb_note else '', compress_summary(read_text(main_sp).strip(), 680), f'> 区间摘要要点摘录（全文：memory/summaries/{main_sp.name}）', ''])
         nav = summary_nav_line(root, main_sp)
         if nav:
             sum_v0.extend([nav, ''])
@@ -114,7 +109,7 @@ def _ctx_summaries(root, previous, full, config):
     summary_versions = ['\n'.join(sum_v0), '\n'.join(sum_v1), '\n'.join(sum_v2)]
     return summary_versions
 
-def _ctx_recent(root, previous, chapter, config, full, full_recent):
+def _ctx_recent(root, previous, chapter, config, full, full_recent, recent_full=None):
     recent_head = '## 最近定稿正文'
     recent_v0: list[str] = [recent_head, '']
     recent_v1: list[str] = [recent_head, '']
@@ -122,27 +117,65 @@ def _ctx_recent(root, previous, chapter, config, full, full_recent):
     prev_path = chapter_path(root, previous, config)
     recent_count = int(config['recent_raw_chapters'])
     recent_start = max(1, chapter - recent_count)
+    digits = int(config['chapter_digits'])
     shown_recent_norm = ''
-    if prev_path.is_file():
-        ptext = read_text(prev_path).strip()
-        shown_recent_norm = normalize_space(ptext[-tail_chars:])
-        if full or full_recent:
-            recent_full_lines = [recent_head, '']
-            for number in range(recent_start, chapter):
-                p = chapter_path(root, number, config)
-                if p.is_file():
-                    recent_full_lines.extend([f'### {str(p.relative_to(root)).replace(chr(92), '/')}', '', read_text(p).strip(), ''])
-            recent_versions = ['\n'.join(recent_full_lines)]
-        else:
-            recent_v0.extend([f'### {str(prev_path.relative_to(root)).replace(chr(92), '/')}（上一章结尾 {min(len(ptext), tail_chars)} 字原文）', '', ptext[-tail_chars:], ''])
-            recent_v1.extend([f'### {str(prev_path.relative_to(root)).replace(chr(92), '/')}（上一章结尾 1000 字；完整正文 Read 此文件）', '', ptext[-min(len(ptext), 1000):], ''])
-            older = [str(chapter_path(root, n, config).relative_to(root)) for n in range(recent_start, previous) if chapter_path(root, n, config).is_file()]
-            if older:
-                recent_v0.append(f'> 更早近章全文按需 Read：{'、'.join(older)}\n')
-            recent_versions = ['\n'.join(recent_v0), '\n'.join(recent_v1)]
-    else:
-        recent_versions = [recent_head + '\n\n未找到上一章正文。']
+
+    def _full_block(nums: list[int]) -> str:
+        ls = [recent_head, '> 写作语感样本：以下最近正史全文供动笔前通读，对齐句段节奏、旁白浓淡与角色口吻（事实回述仍以账本引文核对为准）。', '']
+        for n in nums:
+            p = chapter_path(root, n, config)
+            ls.extend([f'### {str(p.relative_to(root)).replace(chr(92), "/")}', '', read_text(p).strip(), ''])
+        return '\n'.join(ls)
+
+    def _tail_fallbacks(nums: list[int]) -> None:
+        nonlocal recent_v0, recent_v1
+        if nums:
+            paths_note = '、'.join(f'manuscript/chapters/{n:0{digits}d}.md' for n in nums)
+            recent_v0.append(f'> 预算降级：正史全文（{paths_note}）本包未展开，动笔前请按路径 Read 通读；此处保留上一章结尾原文。')
+            recent_v1.append(f'> 预算降级：正史全文未展开，动笔前请 Read {paths_note}；此处保留上一章结尾片段。')
+        if prev_path.is_file():
+            ptext = read_text(prev_path).strip()
+            shown_tail = normalize_space(ptext[-tail_chars:])
+            recent_v0.extend([f'### {str(prev_path.relative_to(root)).replace(chr(92), "/")}（上一章结尾 {min(len(ptext), tail_chars)} 字原文）', '', ptext[-tail_chars:], ''])
+            recent_v1.extend([f'### {str(prev_path.relative_to(root)).replace(chr(92), "/")}（上一章结尾 1000 字；完整正文 Read 此文件）', '', ptext[-min(len(ptext), 1000):], ''])
+            return shown_tail
+        recent_v0.append('未找到上一章正文。')
+        recent_v1.append('未找到上一章正文。')
+        return ''
+
+    if full or full_recent:
+        nums = [n for n in range(recent_start, chapter) if chapter_path(root, n, config).is_file()]
+        recent_versions = [_full_block(nums)] if nums else [recent_head + '\n\n未找到前序正史正文。']
+        shown_recent_norm = normalize_space(''.join(read_text(chapter_path(root, n, config)).strip() for n in nums))
+        return (recent_versions, shown_recent_norm)
+
+    wf_n = max(0, int(config.get('writer_recent_full', 2))) if recent_full is None else max(0, int(recent_full))
+    if wf_n > 0:
+        ms_dir = root / 'manuscript' / 'chapters'
+        avail = sorted(int(p.stem) for p in ms_dir.glob('*.md') if p.stem.isdigit() and int(p.stem) < chapter) if ms_dir.is_dir() else []
+        nums = avail[-wf_n:]
+        if nums:
+            t_full = _full_block(nums)
+            shown_recent_norm = normalize_space(''.join(read_text(chapter_path(root, n, config)).strip() for n in nums))
+            _tail_fallbacks(nums)
+            return (['\n'.join([t_full]), '\n'.join(recent_v0), '\n'.join(recent_v1)], shown_recent_norm)
+
+    shown_recent_norm = _tail_fallbacks([]) or shown_recent_norm
+    older = [str(chapter_path(root, n, config).relative_to(root)) for n in range(recent_start, previous) if chapter_path(root, n, config).is_file()]
+    if older:
+        recent_v0.append(f'> 更早近章全文按需 Read：{'、'.join(older)}\n')
+    recent_versions = ['\n'.join(recent_v0), '\n'.join(recent_v1)]
     return (recent_versions, shown_recent_norm)
+
+def _ctx_dialog_style(root: Path, only_world: list[str] | None, full: bool, full_world: bool) -> tuple[str, bool]:
+    ds = root / 'memory' / 'world' / '对话风格.md'
+    if not ds.is_file() or full or full_world:
+        return '', False
+    if only_world:
+        wanted = {w.strip().removesuffix('.md') for w in only_world if w.strip()}
+        if '对话风格' not in wanted:
+            return '', False
+    return ('## 角色对话风格（常驻全文，不受降级裁剪）\n\n' + read_text(ds).strip()), True
 
 def _ctx_cards(root, previous, digits, config, full):
     prev_card_path = root / 'memory' / 'chapter_cards' / f'{previous:0{digits}d}.json'
@@ -153,6 +186,7 @@ def _ctx_cards(root, previous, digits, config, full):
     c_v1: list[str] = [card_head + '（仅概要/未决问题）', '']
     c_v2: list[str] = [card_head, '']
     c_paths: list[str] = []
+    c_one: list[str] = []
     for number in range(max(1, previous - card_window + 1), previous + 1):
         cp = root / 'memory' / 'chapter_cards' / f'{number:0{digits}d}.json'
         if cp.is_file():
@@ -164,36 +198,51 @@ def _ctx_cards(root, previous, digits, config, full):
             if full:
                 c_v0.extend([f'### {cp.name}', markdown_json(c), ''])
             else:
-                brief = {'ch': c.get('chapter'), 'title': c.get('title'), 'summary': str(c.get('summary') or '')[:200], 'state_changes': [_short_item(x, 70) for x in (c.get('state_changes') or [])[-3:]], 'open_questions': [_short_item(x, 60) for x in (c.get('open_questions') or [])[:3]]}
+                brief = {'ch': c.get('chapter'), 'title': c.get('title'), 'summary': _summary_excerpt(c.get('summary'), 240), 'state_changes': [_short_item(x, 70) for x in (c.get('state_changes') or [])[-3:]], 'open_questions': [_short_item(x, 60) for x in (c.get('open_questions') or [])[:3]]}
                 c_v0.append(f'- {compact_json(brief)}')
-                c_v1.append(f'- 第{c.get('chapter')}章《{c.get('title', '')}》：{str(c.get('summary') or '')[:180]}' + (f'｜未决：{'；'.join((str(x)[:40] for x in (c.get('open_questions') or [])[:2]))}' if c.get('open_questions') else ''))
+                c_v1.append(f'- 第{c.get("chapter")}章《{c.get("title", "")}》：{_summary_excerpt(c.get("summary"), 280)}')
+                c_one.append(f'- 第{c.get("chapter")}章：{_summary_excerpt(c.get("summary"), 130)}')
     c_v0.append('')
-    c_v2.append('- 近章卡片文件：' + '、'.join(c_paths) if c_paths else '- 无近章卡片')
+    c_v2.extend(c_one if c_one else ['- 无近章卡片'])
+    c_v2.append('> 近章卡片完整文件见 memory/chapter_cards/')
     card_versions = ['\n'.join(c_v0), '\n'.join(c_v1), '\n'.join(c_v2)] if not full else ['\n'.join(c_v0)]
     return (card_versions, previous_card)
 
 def _ctx_snapshots(root, chapter, full):
     snap_versions: list[str] = []
     snapshots: list[tuple[int, Path]] = []
-    state_dir = root / 'memory' / 'state'
+    state_dir = root / 'memory/state'
     if state_dir.is_dir():
         for sp in state_dir.glob('*.json'):
-            m = re.fullmatch('(\\d+)', sp.stem)
+            m = re.fullmatch(r'(\d+)', sp.stem)
             if m and int(m.group(1)) < chapter:
                 snapshots.append((int(m.group(1)), sp))
     if snapshots:
         _, latest_sp = max(snapshots, key=lambda item: item[0])
         sh = '## 最近世界状态快照'
+        rel = latest_sp.relative_to(root)
         if full:
-            snap_versions = [sh + f'\n\n来源：{latest_sp.relative_to(root)}\n\n' + read_text(latest_sp).strip()]
+            snap_versions = [sh + chr(10) + chr(10) + '来源：' + str(rel) + chr(10) + chr(10) + read_text(latest_sp).strip()]
         else:
             snap = load_json(latest_sp)
-            keep = {k: snap[k] for k in ('chapter', 'time', 'pending_loops') if k in snap}
-            if isinstance(snap.get('crisis_facts'), dict):
-                keep['crisis_facts'] = {k: _short_item(v, 80) for k, v in list(snap['crisis_facts'].items())[:4]}
-            sv0 = sh + f'\n> 来源：{latest_sp.relative_to(root)}（与人物 current_state 重叠部分从略）\n' + compact_json(keep)
-            sv1 = sh + f'\n> 本包预算内收起快照正文；完整见 {latest_sp.relative_to(root)}（人物 current_state 与活跃伏笔已覆盖主要状态）。'
-            snap_versions = [sv0, sv1]
+            keep0 = {'chapter': snap.get('chapter'), 'time': _short_plain(snap.get('time'), 90)}
+            keep0['competition_and_university'] = compact_value_map(snap.get('competition_and_university'), 140, 6)
+            keep0['protagonist'] = compact_value_map(snap.get('protagonist'), 110, 5)
+            if snap.get('companion_states'):
+                keep0['companion_states'] = _short_plain(snap.get('companion_states'), 180)
+            if snap.get('investigation_status'):
+                keep0['investigation_status'] = _short_plain(snap.get('investigation_status'), 100)
+            keep0 = {k: v for k, v in keep0.items() if v not in (None, '', {})}
+            sv0 = sh + chr(10) + '> 来源：' + str(rel) + '（含当前时间/资格赛制/主角处境/同伴状态；全字段 Read 源文件）' + chr(10) + compact_json(keep0)
+            keep1 = {'chapter': snap.get('chapter'), 'time': _short_plain(snap.get('time'), 60)}
+            keep1['competition_and_university'] = compact_value_map(snap.get('competition_and_university'), 85, 4)
+            keep1['protagonist'] = compact_value_map(snap.get('protagonist'), 80, 2)
+            keep1 = {k: v for k, v in keep1.items() if v not in (None, '', {})}
+            sv1 = sh + chr(10) + '> 精简快照（来源 ' + str(rel) + '）' + chr(10) + compact_json(keep1)
+            comp = compact_value_map(snap.get('competition_and_university'), 110, 2)
+            comp_txt = '；'.join(f'{k}：{v}' for k, v in comp.items())
+            sv2 = sh + chr(10) + '> 核心快照摘录（完整 Read ' + str(rel) + '）' + chr(10) + '- 时间：' + _short_plain(snap.get('time'), 55) + (chr(10) if comp_txt else '') + ('- ' + comp_txt if comp_txt else '')
+            snap_versions = [sv0, sv1, sv2]
     return snap_versions
 
 def _ctx_people(root, requested_characters, previous_card, auto_char_ids, keywords, config, full, full_character_history):
@@ -221,16 +270,8 @@ def _ctx_people(root, requested_characters, previous_card, auto_char_ids, keywor
     character_ids, characters = resolve_characters(root, eff_req_chars, previous_card)
     characters = [merge_character_with_cold(root, r) for r in characters]
 
-    def char_priority(rec: dict[str, Any]) -> int:
-        cid = str(rec.get('id'))
-        nm = str(rec.get('name', ''))
-        if cid in explicit_req_ids or cid in {str(x) for x in requested_characters}:
-            return 0
-        if any((k and (k in nm or nm in k) for k in keywords)):
-            return 1
-        return 2
-    characters = sorted(characters, key=char_priority)
-    cap_chars = len(characters) if full or full_character_history else max(int(config.get('max_context_characters', 6)), len(explicit_req_ids))
+    characters = sorted(characters, key=lambda rec: char_sort_key(rec, explicit_req_ids, list(requested_characters or []) + list(eff_req_chars), keywords))
+    cap_chars = len(characters) if full or full_character_history else max(int(config.get('max_context_characters', 6)), len(explicit_req_ids), len(eff_req_chars))
     cap_chars = max(1, cap_chars)
     p_head = '## 相关人物'
     p_v0: list[str] = [p_head, '> 紧凑视图保留完整 current_state 与近期变化；全档见 memory/characters/<ID>.json。', '']
@@ -248,14 +289,12 @@ def _ctx_people(root, requested_characters, previous_card, auto_char_ids, keywor
             p_v1.extend([f'### {cid} {record.get('name', '')}', compact_json(compact_character(record, keywords)), ''])
             shown_v1 += 1
         else:
-            cs = compact_json(record.get('current_state') or {})
-            p_v1.append(f'- {cid} {record.get('name', '')}（未展开关系/历史）：{cs[:180]}{('…' if len(cs) > 180 else '')}')
+            p_v1.append(f'- `{cid}` {record.get("name", "")}：' + speech_brief(record, 48, 36) + f'{state_summary_line(record.get("current_state"), 5, 45)}')
     p_v1.append('')
     p_v2: list[str] = [p_head, '> 预算紧凑：仅保留角色当前位置/伤病/持有物状态，完整档案 Read 对应文件。', '']
     target_pool = characters if characters else all_char_objs[:5]
-    for record in target_pool[:12]:
-        cs = compact_json(record.get('current_state') or {})
-        p_v2.append(f'- `{record.get('id')}` {record.get('name', '')}：{cs[:170]}{('…' if len(cs) > 170 else '')}（档案：memory/characters/{record.get('id')}.json）')
+    for record in target_pool[:14]:
+        p_v2.append(f'- `{record.get("id")}` {record.get("name", "")}：' + speech_brief(record, 40, 28) + f'{state_summary_line(record.get("current_state"), 4, 40)}（memory/characters/{record.get("id")}.json）')
     p_v2.append('')
     if characters:
         people_versions = ['\n'.join(p_v0), '\n'.join(p_v1), '\n'.join(p_v2)]
@@ -264,7 +303,7 @@ def _ctx_people(root, requested_characters, previous_card, auto_char_ids, keywor
     return (character_ids, char_names, explicit_req_ids, people_versions)
 
 def _ctx_events(root, config, full, full_events, max_events, previous, character_ids, explicit_req_ids, keywords, char_names, outline_text: str=''):
-    eff_max_events = (int(config['max_context_events']) if full else min(25, int(config['max_context_events']))) if max_events is None else max(1, max_events)
+    eff_max_events = int(config['max_context_events']) if max_events is None else max(1, max_events)
     recent_win = max(2, int(config['recent_raw_chapters']) + 1)
     ref_ids, ref_chs = parse_event_recalls(outline_text, keywords)
     scored_events: list[tuple[float, int, str, dict[str, Any]]] = []
@@ -289,17 +328,20 @@ def _ctx_events(root, config, full, full_events, max_events, previous, character
             kw_fact = sum((1 for k in kw if k.casefold() in fact_hay))
             kw_all = sum((1 for k in kw if k.casefold() in json_hay))
             is_recent = ev_ch >= previous - recent_win + 1
+            is_near_active = active and ev_ch >= previous - 7 and ev_ch <= previous
             if full or full_events:
                 if not matching_event(event, character_ids, keywords):
                     continue
                 score = kw_all * 100.0 + part_hits * 5.0 + max(0, 30 - max(0, previous - ev_ch))
             else:
-                eligible = direct or kw_all > 0 or (is_recent and (part_hits > 0 or not character_ids)) or (not kw and part_hits > 0 and (ev_ch >= previous - 8))
+                eligible = direct or kw_all > 0 or is_near_active or (is_recent and (part_hits > 0 or not character_ids)) or (not kw and part_hits > 0 and (ev_ch >= previous - 8))
                 if not eligible:
                     continue
                 score = kw_fact * 120.0 + kw_all * 40.0 + req_hits * 25.0 + part_hits * 5.0 + max(0, 24 - max(0, previous - ev_ch))
                 if direct and not active:
                     score += 80.0
+                if is_near_active:
+                    score += max(0, 36 - max(0, previous - ev_ch) * 3)
             scored_events.append((score, ev_ch, eid_str, event))
     scored_events.sort(key=lambda item: (-item[0], -item[1], item[2]))
     events: list[dict[str, Any]] = []
@@ -389,7 +431,7 @@ def _ctx_excerpts(root, chapter, keywords, config, full, shown_quotes, shown_rec
     ex_versions = ['\n'.join(ex_v0) + '\n', '## 关键词原文定位\n> 相关原句已含于上方事件引文与上一章结尾原文；更多检索请用 Grep 查 manuscript/chapters/。\n']
     return ex_versions
 
-def build_context(root: Path, chapter: int, requested_characters: list[str], keywords: list[str], outline_lookahead: int | None=None, full_character_history: bool=False, full: bool=False, budget: int | None=None, full_world: bool=False, full_recent: bool=False, full_events: bool=False, only_world: list[str] | None=None, max_events: int | None=None, max_loops: int | None=None, batch_end: int | None=None) -> str:
+def build_context(root: Path, chapter: int, requested_characters: list[str], keywords: list[str], outline_lookahead: int | None=None, full_character_history: bool=False, full: bool=False, budget: int | None=None, full_world: bool=False, full_recent: bool=False, full_events: bool=False, only_world: list[str] | None=None, max_events: int | None=None, max_loops: int | None=None, batch_end: int | None=None, recent_full: int | None=None) -> str:
     root = root.resolve()
     config = load_config(root)
     if chapter < 1:
@@ -403,12 +445,16 @@ def build_context(root: Path, chapter: int, requested_characters: list[str], key
     digits = int(config['chapter_digits'])
     eff_budget = (0 if full else int(config.get('max_context_chars', 30000))) if budget is None else max(0, int(budget))
     title_line = f'# 第{chapter}—{end_chapter}章批量基础上下文（一次打包，全批共用）' if is_batch else f'# 第{chapter:0{digits}d}章基础上下文'
-    header = '\n'.join([title_line, '', '> 本包是按预算组装的高信号索引与关键原文，不是事实替代品。事实以正史正文与账本原文为准；未知不得补写为既定事实。', '> 省钱用法铁律：读完本包后不要全量 Read memory/world、memory/characters、manuscript 全部文件；只按本包给出的精确路径与段号定点 Read（Read 用 offset/limit），需要全量包时用 `build-context --full`。', '', '## 写作约束', '', '- 区分 `canon_text`/`author_setting`（既有事实）与 `planned`/`inferred`（拟写/推测）；旧情节回述须有事件ID或正文出处；伏笔 `true_meaning` 标“拟定真相/推测”时角色不得当事实断言。', '- 写前对照‘本章与后续细纲衔接’后续 3—5 章 planned 行核对赛程、名额、伤病恢复、人物位置与知情范围。角色认知不等于客观事实。', '- 对照‘术语与名词首现解释’：本章凡首次写给读者看的设定名词必须在首现同段/就近段自然解释；定稿前用 `terms --draft` 预检并在章节卡 `new_terms` 声明。', ''])
+    header = '\n'.join([title_line, '', '> 本包是按预算组装的高信号索引与关键原文，不是事实替代品。事实以正史正文与账本原文为准；未知不得补写为既定事实。', '> 省钱用法铁律：读完本包后不要全量 Read memory/world、memory/characters、manuscript 全部文件；只按本包给出的精确路径与段号定点 Read（Read 用 offset/limit），需要全量包时用 `build-context --full`。', '', '## 写作约束', '', '- 区分 `canon_text`/`author_setting`（既有事实）与 `planned`/`inferred`（拟写/推测）；旧情节回述须有事件ID或正文出处；伏笔 `true_meaning` 标“拟定真相/推测”时角色不得当事实断言。', '- 写前对照‘本章与后续细纲衔接’后续 3—5 章 planned 行核对赛程、名额、伤病恢复、人物位置与知情范围。角色认知不等于客观事实。', '- 对照‘术语与名词首现解释’：本章凡首次写给读者看的设定名词必须在首现同段/就近段自然解释；定稿前用 `terms --draft` 预检并在章节卡 `new_terms` 声明。', '- 动笔前先通读本包“角色对话风格”常驻全文与“最近定稿正文”正史原文对齐口吻和节奏，并按各角色 speech_style/speech_example 分化声线：能分清说话人的回合用裸对白，允许答非所问、打断与动作代沉默，不句句挂动作标签。若正文因预算降级只给了结尾片段，须按所给路径 Read 最近至少一章全文再写。', ''])
+    ds_text, ds_pinned = _ctx_dialog_style(root, only_world, full, full_world)
+    world_only_eff = only_world
+    if ds_pinned:
+        world_only_eff = [wf.stem for wf in (root / 'memory' / 'world').glob('*.md') if wf.stem != '对话风格']
     t_reports, outline_lines, outline_target_text, keywords, auto_char_ids, t_unintro_cands = _ctx_outline_kw(root, config, chapter, end_chapter, lookahead, keywords, is_batch)
-    world_lines, terms_versions, target_terms = _ctx_world_terms(root, config, keywords, outline_target_text, t_reports, t_unintro_cands, full, full_world, only_world, chapter, end_chapter, lookahead)
+    world_lines, terms_versions, target_terms = _ctx_world_terms(root, config, keywords, outline_target_text, t_reports, t_unintro_cands, full, full_world, world_only_eff, chapter, end_chapter, lookahead)
     summary_versions = _ctx_summaries(root, previous, full, config)
     outline_versions = ['\n'.join(outline_lines)]
-    recent_versions, shown_recent_norm = _ctx_recent(root, previous, chapter, config, full, full_recent)
+    recent_versions, shown_recent_norm = _ctx_recent(root, previous, chapter, config, full, full_recent, recent_full=recent_full)
     card_versions, previous_card = _ctx_cards(root, previous, digits, config, full)
     snap_versions = _ctx_snapshots(root, chapter, full)
     character_ids, char_names, explicit_req_ids, people_versions = _ctx_people(root, requested_characters, previous_card, auto_char_ids, keywords, config, full, full_character_history)
@@ -417,11 +463,29 @@ def build_context(root: Path, chapter: int, requested_characters: list[str], key
     ex_versions = _ctx_excerpts(root, chapter, keywords, config, full, shown_quotes, shown_recent_norm)
     header_s = header
     todo_s = '\n'.join(['## 写作前待办与回查指引', '', '- 写前对照后续 3—5 章 planned 行排查赛事/名额/伤病/日程跨度（简纲在对话内想清，不落盘简报文件）；回查计划回述原文；新增过去设定交作者拍板。', '- 省 token 回查：只按上方给出的 `路径 + 段号` 定点 Read（Read 传 offset/limit），不要整文件、整目录全量重读；需全量上下文包时重跑 `build-context --full`。', '- 交稿前自动盲审：草稿 check-draft --strict 与 validate 全过后，自动跑 reader-audit 读者盲审→主会话二次裁决修订→复检闭环（最多 3 轮、争取第 2 轮收工，每轮换全新只读子代理，loop 结束清理临时包），无需等作者开口。', ''])
-    blocks: list[tuple[str, list[str], int, str]] = [('header', [header_s], 0, 'SKILL.md'), ('world', ['\n'.join(world_lines), '\n'.join(['## 世界规则与写作约束（按本章相关性展开；紧凑额度）', ''] + select_world_lines(root, config | {'world_section_budget_chars': 1100, 'max_world_total_chars': 2600}, keywords, outline_target_text, extra_terms=target_terms, only_world=only_world)), '\n'.join(world_index_only_lines(root))] if not (full or full_world) else ['\n'.join(world_lines)], 4, 'memory/world/'), ('terms', terms_versions, 5, 'memory/terms.jsonl'), ('outline', outline_versions, 2, 'outlines/'), ('summaries', summary_versions, 6, 'memory/summaries/'), ('recent', recent_versions, 3, 'manuscript/chapters/'), ('cards', card_versions, 9, 'memory/chapter_cards/'), ('snapshot', snap_versions, 11, 'memory/state/'), ('people', people_versions, 7, 'memory/characters/'), ('events', event_versions, 4, 'memory/events.jsonl'), ('loops', loop_versions, 5, 'memory/foreshadowing.jsonl'), ('excerpts', ex_versions, 12, 'manuscript/chapters/'), ('todo', [todo_s], 0, 'SKILL.md')]
+    world_v2 = (chr(10).join(select_world_lines(root, config, keywords, outline_target_text, extra_terms=target_terms, only_world=world_only_eff, pinned_only=True)) + chr(10) + chr(10).join(world_index_only_lines(root))) if config.get('pinned_world_sections') and not (full or full_world) else chr(10).join(world_index_only_lines(root))
+    style_anchor_versions = style_anchor_excerpt_versions(root, config, chapter)
+    blocks: list[tuple[str, list[str], int, str]] = [
+        ('header', [header_s], 0, 'SKILL.md'),
+        ('dialog_style', [ds_text] if ds_text else [], 0, 'memory/world/对话风格.md'),
+        ('style_anchor', style_anchor_versions, 3, 'manuscript/chapters/'),
+        ('world', [chr(10).join(world_lines), chr(10).join(['## 世界规则与写作约束（按本章相关性展开；紧凑额度）', ''] + select_world_lines(root, config | {'world_section_budget_chars': max(1100, int(config.get('world_section_budget_chars', 1800) * 0.5)), 'max_world_total_chars': max(2600, int(config.get('max_world_total_chars', 5200) * 0.5))}, keywords, outline_target_text, extra_terms=target_terms, only_world=world_only_eff)), world_v2] if not (full or full_world) else [chr(10).join(world_lines)], 8, 'memory/world/'),
+        ('terms', terms_versions, 5, 'memory/terms.jsonl'),
+        ('outline', outline_versions, 2, 'outlines/'),
+        ('summaries', summary_versions, 4, 'memory/summaries/'),
+        ('recent', recent_versions, 3, 'manuscript/chapters/'),
+        ('cards', card_versions, 7, 'memory/chapter_cards/'),
+        ('snapshot', snap_versions, 3, 'memory/state/'),
+        ('people', people_versions, 6, 'memory/characters/'),
+        ('events', event_versions, 5, 'memory/events.jsonl'),
+        ('loops', loop_versions, 6, 'memory/foreshadowing.jsonl'),
+        ('excerpts', ex_versions, 9, 'manuscript/chapters/'),
+        ('todo', [todo_s], 0, 'SKILL.md'),
+    ]
     body = _fit_blocks_to_budget(blocks, eff_budget)
     sec_sizes = [f'{name[3:12]}={size}' for name, size in _top_level_section_sizes(body)]
     budget_str = '不限' if eff_budget <= 0 else f'{eff_budget} 字'
-    footer = '\n'.join(['---', f'> 上下文体积：占位字符（正文 {len(body)} 字 + 本统计行），估算约 {estimate_tokens(body) + 150} tokens；预算上限 {budget_str}。', '> 板块字符速览：' + '、'.join(sec_sizes[:10]), '> 降档说明：预算紧张时按“快照/原文定位→卡片细节→摘要细节→伏笔详情→术语/事件条数→世界规则→人物次要字段”顺序自动切到精简档，核心 current_state、上一章结尾、本章及后续细纲、真实引文指针全部保留。', '> 全量恢复：加 `--full` 恢复全量模式（默认不限预算），或单独用 `--full-world` / `--full-recent` / `--full-events` / `--budget N`。', ''])
+    footer = '\n'.join(['---', f'> 上下文体积：占位字符（正文 {len(body)} 字 + 本统计行），估算约 {estimate_tokens(body) + 150} tokens；预算上限 {budget_str}。', '> 板块字符速览：' + '、'.join(sec_sizes[:10]), '> 降档说明：预算紧张时按优先级整轮阶梯同步降级（原文定位→世界规则竞争节→近章卡片→人物与伏笔→事件与术语定义→摘要→最近正文与快照），不再把单一模块砍成空壳；常驻对话风格、project.json 的 pinned_world_sections 核心铁律与细纲始终保留。', '> 全量恢复：加 `--full` 恢复全量模式（默认不限预算），或单独用 `--full-world` / `--full-recent` / `--full-events` / `--budget N`。', ''])
     final = body.rstrip() + '\n\n' + footer
     final = final.replace('上下文体积：占位字符', f'上下文体积：{len(final)} 字符')
     return final

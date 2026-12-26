@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib as _importlib
 
-_MOD_ORDER = ('constants', 'io', 'lifecycle', 'terms_match', 'source_check', 'context_sections', 'blind', 'coined', 'qc', 'terms', 'terms_report', 'validate', 'draft', 'context_build', 'promote', 'promote_batch', 'excerpt', 'audit', 'cli')
+_MOD_ORDER = ('constants', 'io', 'lifecycle', 'terms_match', 'source_check', 'context_sections', 'blind', 'coined', 'qc', 'deslop', 'deslop_prose', 'deslop_dialogue', 'style', 'terms', 'terms_report', 'validate', 'draft', 'context_build', 'promote', 'promote_batch', 'excerpt', 'audit', 'cli')
 
 def __getattr__(name: str):
     for sub in _MOD_ORDER:

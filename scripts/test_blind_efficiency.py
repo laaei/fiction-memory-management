@@ -9,9 +9,9 @@ def _clean_paras(n: int = 30) -> list[str]:
     paras = []
     for i in range(n):
         if i % 2 == 0:
-            paras.append('训练场里众人稳步往前推进，脚下却很扎实，灯光照着白线。林青抬头看了一眼前方开口道：“大家跟上别掉队，先把呼吸稳住再往前走。”')
+            paras.append(f'训练场第{i + 1}区里众人稳步往前推进，脚下却很扎实，灯光照着白线。林青抬头望向第{i + 1}处标线开口道：“大家跟上别掉队，先把呼吸稳住再往前走。”')
         else:
-            paras.append('四周响起整齐的脚步声，场内掌声和欢呼不断。贺岩把外套搭在栏杆上笑着说：“配合比昨天顺多了，再来一轮我也不嫌累。”')
+            paras.append(f'四周第{i + 1}排看台响起整齐的脚步声，场内掌声和欢呼不断。贺岩把外套搭在第{i + 1}号栏杆上笑着说：“配合比昨天顺多了，再来一轮我也不嫌累。”')
     return paras
 
 
@@ -29,7 +29,7 @@ class BlindAndDraftFlowEfficiencyTests(NmCoreFixtures, unittest.TestCase):
         d = self.root / 'drafts' / 'ch2_long.md'
         text = '# 第二章\u3000定位测试\n\n' + '\n\n'.join(paras) + '\n'
         d.write_text(text, encoding='utf-8')
-        summary, report = novel_memory.run_check_draft(self.root, [d])
+        summary, report = novel_memory.run_check_draft(self.root, [d], max_dialog_chars=32)
         self.assertFalse(summary['ok'])
         fix_items = [x for x in summary['chapter_results'][0]['fix_items'] if '超32字对话' in x]
         self.assertEqual(12, len(fix_items), '12 句超长对话必须一次全部列出，不能只列前 3 句')

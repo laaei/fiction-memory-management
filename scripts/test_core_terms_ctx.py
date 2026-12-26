@@ -102,6 +102,20 @@ class CoreTermsCtxTests(NmCoreFixtures, unittest.TestCase):
         for bad in ('楚不见', '楚哥', '沈医生', '老校工', '不会'):
             self.assertNotIn(bad, cands)
 
+    def test_world_candidate_ignores_meta_labels_and_bold_sentences(self) -> None:
+        self.make_valid_project(3)
+        (self.root / 'memory' / 'world' / '杂项.md').write_text(
+            '**正史锚点**：旧记录。**不加千分位逗号**。**学校为何有活体**？**什么是武技与品级（正文统一口径）**。\n'
+            '**武道高中（武高）不传授正式武技**只教基本功。**联赛名次只能提供复试加分**。\n'
+            '真正候选有**星核境**与**星元淬炼舱（专用器械）**。\n',
+            encoding='utf-8',
+        )
+        cands = novel_memory.extract_world_term_candidates(self.root)
+        self.assertIn('星核境', cands)
+        self.assertIn('星元淬炼舱', cands)
+        for bad in ('正史锚点', '不加千分位逗号', '学校为何有活体', '什么是武技与品级', '武道高中', '联赛名次只能提供'):
+            self.assertNotIn(bad, cands)
+
     def test_build_context_and_terms_cli(self) -> None:
         import contextlib
         import io
@@ -136,21 +150,23 @@ class CoreTermsCtxTests(NmCoreFixtures, unittest.TestCase):
 
     def test_context_full_and_granular_flags_restore_raw_data(self) -> None:
         self._make_big_context_project()
-        lean = novel_memory.build_context(self.root, 9, ['CH-0001'], ['联赛资格'])
+        lean = novel_memory.build_context(self.root, 9, ['CH-0001'], ['联赛资格'], recent_full=0)
         full = novel_memory.build_context(self.root, 9, ['CH-0001'], ['联赛资格'], full=True)
         self.assertGreater(len(full), len(lean) * 2)
         self.assertNotIn('START_OF_CH8', lean)
         self.assertIn('TAIL_OF_CH8', lean)
+        default_ctx = novel_memory.build_context(self.root, 9, ['CH-0001'], ['联赛资格'])
+        self.assertIn('START_OF_CH8', default_ctx)
         self.assertIn('START_OF_CH8', full)
         self.assertIn('杂项细节。杂项细节', full)
         self.assertIn('详' * 40, full)
         only_recent = novel_memory.build_context(self.root, 9, [], [], full_recent=True, budget=0)
         self.assertIn('START_OF_CH8', only_recent)
         self.assertNotIn('杂项细节。杂项细节', only_recent)
-        only_world = novel_memory.build_context(self.root, 9, [], [], full_world=True, budget=0)
+        only_world = novel_memory.build_context(self.root, 9, [], [], full_world=True, budget=0, recent_full=0)
         self.assertIn('杂项细节。杂项细节', only_world)
         self.assertNotIn('START_OF_CH8', only_world)
-        only_ev = novel_memory.build_context(self.root, 9, [], [], full_events=True, budget=0, max_events=5)
+        only_ev = novel_memory.build_context(self.root, 9, [], [], full_events=True, budget=0, max_events=5, recent_full=0)
         self.assertIn('{\n  "id":', only_ev)
 
     def test_context_world_global_score_beats_alphabetical_order(self) -> None:

@@ -122,16 +122,21 @@ def _char_names_from_text(text: str) -> frozenset[str]:
                 names.add(al.strip())
     return frozenset(names)
 
+_META_CANDIDATE_PARTS = ('正史', '锚点', '口径', '千分位', '为何', '什么是', '只能提供')
+
 @lru_cache(maxsize=512)
 def _clean_world_tokens(text: str) -> tuple[str, ...]:
     strip_chars = ' \t「」“”‘’"\'《》〈〉：:，,、。．（）()【】[]—-·'
     title_suffixes = ('医生', '老师', '教官', '校长', '主任')
     out: set[str] = set()
     for tok in re.findall('\\*\\*([^*\\n]{2,16})\\*\\*', text) + re.findall('`([^`\\n]{2,20})`', text):
-        clean = tok.strip(strip_chars)
+        raw_tok = tok.strip()
+        clean = raw_tok.strip(strip_chars)
         if not re.fullmatch('[\\u4e00-\\u9fff]{2,8}', clean):
-            m = re.match('^([\\u4e00-\\u9fff]{2,8})[（(：:]', tok.strip())
+            m = re.match('^([\\u4e00-\\u9fff]{2,8})(?:[（(][^）)\\n]{1,12}[）)]|[：:][\\u4e00-\\u9fff]{1,12})$', raw_tok)
             clean = m.group(1) if m else ''
+        if any(part in clean for part in _META_CANDIDATE_PARTS) or clean.endswith('逗号'):
+            continue
         if clean and (not (len(clean) >= 3 and clean.endswith(title_suffixes))):
             out.add(clean)
     return tuple(out)

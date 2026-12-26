@@ -69,7 +69,7 @@ def source_excerpts(root: Path, chapter: int, keywords: list[str], limit: int, p
             if len(excerpts) >= limit:
                 return excerpts
     return excerpts
-TOP_SECTION_RE = re.compile('(?m)^## (?:写作约束|世界规则与写作约束|术语与名词首现解释|本章与后续细纲衔接|分层摘要|最近定稿正文|最近数章|最近世界状态快照|相关人物|相关事件|活跃伏笔|关键词原文定位|写作前待办)')
+TOP_SECTION_RE = re.compile('(?m)^## (?:写作约束|角色对话风格|本批章节与后续细纲衔接|本章与后续细纲衔接|世界规则与写作约束|术语与名词首现解释|分层摘要|最近定稿正文|最近数章|最近世界状态快照|相关人物|相关事件|活跃伏笔|关键词原文定位|写作前待办)')
 
 def _top_level_section_sizes(text: str) -> list[tuple[str, int]]:
     matches = list(TOP_SECTION_RE.finditer(text))
@@ -87,7 +87,9 @@ def compact_character(record: dict[str, Any], keywords: list[str] | None=None) -
         if key in record:
             compact[key] = record[key]
     if isinstance(record.get('speech_style'), str) and record['speech_style'].strip():
-        compact['speech_style'] = record['speech_style'][:50]
+        compact['speech_style'] = _short_plain(record['speech_style'], 110)
+    if isinstance(record.get('speech_example'), str) and record['speech_example'].strip():
+        compact['speech_example'] = _short_plain(record['speech_example'], 60)
     rel = record.get('relationships')
     if isinstance(rel, list) and rel:
         kws = [k for k in keywords or [] if len(k) >= 2]
@@ -105,15 +107,26 @@ def compact_character(record: dict[str, Any], keywords: list[str] | None=None) -
         compact['recent_knowledge'] = [_short_item(x, 70) for x in know[-2:]]
     return compact
 
+def speech_brief(record: dict[str, Any], style_n: int = 48, ex_n: int = 36) -> str:
+    parts: list[str] = []
+    style = record.get('speech_style')
+    ex = record.get('speech_example')
+    if isinstance(style, str) and style.strip():
+        parts.append('口吻：' + _short_plain(style, style_n))
+    if isinstance(ex, str) and ex.strip():
+        parts.append('例句：' + _short_plain(ex, ex_n))
+    return '；'.join(parts) + ('；' if parts else '')
+
+
 def _short_item(item: Any, max_str: int=100) -> Any:
     if isinstance(item, dict):
         out = dict(item)
         for k, v in list(out.items()):
             if isinstance(v, str) and len(v) > max_str and (k not in ('id', 'status')):
-                out[k] = v[:max_str] + '…'
+                out[k] = _short_plain(v, max_str)
         return out
     if isinstance(item, str) and len(item) > max_str + 20:
-        return item[:max_str + 20] + '…'
+        return _short_plain(item, max_str + 20)
     return item
 
 def _split_md_sections(text: str) -> list[tuple[str, str]]:
@@ -127,8 +140,161 @@ def _split_md_sections(text: str) -> list[tuple[str, str]]:
         out.append((heading, part))
     return out
 
-def select_world_lines(root: Path, config: dict[str, Any], keywords: list[str], outline_target: str, extra_terms: list[str], full_world: bool=False, only_world: list[str] | None=None) -> list[str]:
-    """Relevance-selected world sections with directory index + exact file pointers (or full text)."""
+def _short_plain(value: Any, max_chars: int = 80) -> str:
+    if isinstance(value, list):
+        raw = '、'.join(str(x) for x in value if x not in (None, ''))
+    elif isinstance(value, dict):
+        raw = '、'.join(f'{k}:{_short_plain(v, 30)}' for k, v in list(value.items())[:4])
+    else:
+        raw = str(value or '')
+    raw = raw.strip()
+    if len(raw) <= max_chars:
+        return raw
+    cut = max(raw.rfind(p, 0, max_chars) for p in ('。', '；', '，', '、'))
+    if cut < max_chars // 2:
+        cut = max(raw.rfind(p, 0, max_chars) for p in ('。', '；', '，', '、', '：', '）', '”'))
+    if cut < max_chars // 3:
+        cut = max_chars
+    return raw[:cut].rstrip('，、；： ') + '…'
+
+def _summary_excerpt(value: Any, max_chars: int = 260) -> str:
+    """Card summary excerpt that keeps complete opening sentences and the closing outcome/hook."""
+    raw = str(value or '').strip()
+    if len(raw) <= max_chars:
+        return raw
+    segs = [s for s in re.split('(?<=[。！？；])', raw) if s.strip()]
+    if len(segs) >= 2:
+        tail = segs[-1]
+        clauses = [c for c in re.split('(?<=[，,])', raw) if c.strip()]
+        if len(tail) > max_chars // 2:
+            if len(clauses) >= 2 and len(clauses[-1]) <= max_chars // 2:
+                tail = clauses[-1]
+        close_pos, open_pos = tail.find('”'), tail.find('“')
+        if close_pos != -1 and (open_pos == -1 or close_pos < open_pos):
+            clean_tail = tail[close_pos + 1:].lstrip('，、；： ')
+            if clean_tail:
+                tail = clean_tail
+        tail_start = raw.rfind(tail)
+        head_budget = max_chars - len(tail) - 2
+        if head_budget >= 30:
+            head = ''
+            head_segs = [s for s in re.split('(?<=[。！？；])', raw[:tail_start]) if s.strip()]
+            for s in head_segs:
+                if len(head) + len(s) > head_budget:
+                    break
+                head += s
+            if head:
+                return head.rstrip('；，、 ') + '……' + tail
+    return _short_plain(raw, max_chars)
+
+def compact_value_map(mapping: Any, per_value: int = 100, max_keys: int = 8) -> dict[str, str]:
+    if not isinstance(mapping, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k in list(mapping.keys())[:max_keys]:
+        v = mapping.get(k)
+        if v in (None, '', [], {}):
+            continue
+        out[str(k)] = _short_plain(v, per_value)
+    return out
+
+def state_summary_line(state: Any, max_keys: int = 6, per_value: int = 42) -> str:
+    if not isinstance(state, dict):
+        return '状态详见档案'
+    pref = ('location', 'injury', 'physical', 'match_status', 'star_gift_reserve', 'immediate_situation', 'goal', 'current_cases', 'mental_state', 'note')
+    keys = [k for k in pref if k in state] + [k for k in state if k not in pref]
+    parts = []
+    for k in keys:
+        v = state.get(k)
+        if v in (None, '', [], {}):
+            continue
+        parts.append(f'{k}：{_short_plain(v, per_value)}')
+        if len(parts) >= max_keys:
+            break
+    return '；'.join(parts) if parts else '状态详见档案'
+
+def char_sort_key(rec: dict[str, Any], explicit_ids: set[str], req_list: list[str], keywords: list[str]) -> tuple[int, int, str]:
+    cid = str(rec.get('id'))
+    nm = str(rec.get('name', ''))
+    la = rec.get('last_appearance')
+    m = re.search(r'\d+', str(la if la is not None else '0'))
+    last_ch = int(m.group(0)) if m else 0
+    req_set = {str(x) for x in req_list if x}
+    if cid in explicit_ids or cid in req_set:
+        tier = 0
+    elif any((k and (k in nm or nm in k) for k in keywords)):
+        tier = 1
+    else:
+        tier = 2
+    return (tier, -last_ch, cid)
+
+def _pin_specs(config: dict[str, Any]) -> list[tuple[str, str]]:
+    specs: list[tuple[str, str]] = []
+    for raw in config.get('pinned_world_sections') or []:
+        if not isinstance(raw, str) or '#' not in raw:
+            continue
+        fname, sub = raw.split('#', 1)
+        fname = fname.strip().removesuffix('.md')
+        sub = sub.strip()
+        if fname and sub:
+            specs.append((fname, sub))
+    return specs
+
+def _render_world_chunk(heading: str, body: str, parent_h2: str) -> str:
+    if heading == '（引言/前言）':
+        return body.strip()
+    clean = heading.lstrip('#').strip()
+    rest = '\n'.join(body.splitlines()[1:]).strip()
+    crumb = f'{parent_h2} › {clean}' if parent_h2 and parent_h2 != clean else clean
+    return f'#### {crumb}\n\n{rest}'.rstrip()
+
+def _demote_small_full(text: str) -> str:
+    return re.sub(r'(?m)^#{1,3}\s+', '#### ', text).strip()
+
+def _score_world_secs(secs: list[tuple[str, str]], term_set: list[str], content_len: int) -> tuple[list[tuple[int, int, str, str]], dict[int, str], list[tuple[int, str, int]]]:
+    scored: list[tuple[int, int, str, str]] = []
+    parents: dict[int, str] = {}
+    cands: list[tuple[int, str, int]] = []
+    cur_h2 = ''
+    rel_key = ''
+    for idx, (heading, body) in enumerate(secs):
+        if heading.startswith('## ') and not heading.startswith('### '):
+            cur_h2 = heading[3:].strip()
+            parents[idx] = ''
+        elif heading.startswith('### '):
+            parents[idx] = cur_h2
+        else:
+            parents[idx] = ''
+        score = 0
+        for t in term_set:
+            cnt = body.count(t)
+            if cnt:
+                score += cnt + (6 if t in heading else 0)
+        scored.append((score, idx, heading, body))
+        if score > 0 and content_len > 700 and not heading.startswith('# ') and heading != '（引言/前言）':
+            cands.append((score, '', idx))
+    return scored, parents, cands
+
+def collect_cover_summaries(root: Path, previous: int) -> tuple[list[tuple[int, int, Path]], bool]:
+    summaries: list[tuple[int, int, Path]] = []
+    closed_prev: list[tuple[int, int, Path]] = []
+    for path in (root / 'memory' / 'summaries').glob('*.md'):
+        match = re.fullmatch(r'(\d+)-(\d+)', path.stem)
+        if match:
+            s_n, e_n = int(match.group(1)), int(match.group(2))
+            if s_n <= previous <= e_n:
+                summaries.append((s_n, e_n, path))
+            elif e_n < previous:
+                closed_prev.append((s_n, e_n, path))
+    summaries.sort(key=lambda x: (x[1] - x[0], -x[1]))
+    if summaries:
+        return summaries, True
+    closed_prev.sort(key=lambda x: (-x[1], x[1] - x[0]))
+    return closed_prev[:1], False
+
+
+def select_world_lines(root: Path, config: dict[str, Any], keywords: list[str], outline_target: str, extra_terms: list[str], full_world: bool=False, only_world: list[str] | None=None, pinned_only: bool=False) -> list[str]:
+    """Relevance-selected world sections with pinned core rules, breadcrumbs and clean heading levels."""
     world_files = sorted((root / 'memory' / 'world').glob('*.md')) if (root / 'memory' / 'world').is_dir() else []
     lines: list[str] = []
     if only_world:
@@ -138,7 +304,7 @@ def select_world_lines(root: Path, config: dict[str, Any], keywords: list[str], 
         return ['未匹配 memory/world 设定文件（如指定 --world 请核对文件名）。']
     terms = {k.strip() for k in keywords if k and len(k.strip()) >= 2}
     terms.update((t for t in extra_terms if t and len(t) >= 2))
-    terms.update(re.findall('\\d{1,2}月\\d{1,2}日|D\\d+', outline_target))
+    terms.update(re.findall(r'\d{1,2}月\d{1,2}日|D\d+', outline_target))
     term_set = sorted(terms, key=len, reverse=True)
     if full_world:
         cap = int(config.get('max_world_chars_per_file', 15000))
@@ -150,58 +316,68 @@ def select_world_lines(root: Path, config: dict[str, Any], keywords: list[str], 
         return lines
     cap_per = max(400, int(config.get('world_section_budget_chars', 1800)))
     total_cap = max(1000, int(config.get('max_world_total_chars', 5200)))
-    file_meta: list[tuple[str, str, int, list[tuple[int, int, str, str]]]] = []
-    candidates: list[tuple[int, str, int, str, str]] = []
+    pins = _pin_specs(config)
+    file_meta: list[dict[str, Any]] = []
+    candidates: list[tuple[int, str, int]] = []
     for wf in world_files:
         rel = str(wf.relative_to(root)).replace('\\', '/')
         content = read_text(wf).strip()
         secs = _split_md_sections(content)
-        scored: list[tuple[int, int, str, str]] = []
-        for idx, (heading, body) in enumerate(secs):
-            score = 0
-            for t in term_set:
-                cnt = body.count(t)
-                if cnt:
-                    score += cnt + (6 if t in heading else 0)
-            scored.append((score, idx, heading, body))
-            if score > 0 and len(content) > 700:
-                candidates.append((score, rel, idx, heading, body))
-        file_meta.append((rel, content, len(secs), scored))
+        scored, parents, cands = _score_world_secs(secs, term_set, len(content))
+        candidates.extend((sc, rel, ix) for sc, _, ix in cands)
+        file_meta.append({'rel': rel, 'content': content, 'scored': scored, 'parents': parents, 'stem': wf.stem})
     picked: dict[str, set[int]] = {}
     file_used: dict[str, int] = {}
     used = 0
-    for rel, content, _, _ in file_meta:
-        if len(content) <= 700 and used + len(content) <= total_cap:
-            picked[rel] = {-1}
-            file_used[rel] = len(content)
-            used += len(content)
-    for score, rel, idx, heading, body in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
-        if rel in picked and -1 in picked[rel]:
-            continue
-        f_u = file_used.get(rel, 0)
-        header_overhead = 50
-        if f_u + len(body) + header_overhead > cap_per or used + len(body) + header_overhead > total_cap:
-            continue
-        picked.setdefault(rel, set()).add(idx)
-        file_used[rel] = f_u + len(body) + header_overhead
-        used += len(body) + header_overhead
+
+    def _add_pick(rel: str, idx: int, body: str) -> None:
+        nonlocal used
+        sel = picked.setdefault(rel, set())
+        if idx in sel:
+            return
+        sel.add(idx)
+        file_used[rel] = file_used.get(rel, 0) + len(body) + 50
+        used += len(body) + 50
+
+    for fm in file_meta:
+        rel = fm['rel']
+        for _, idx, heading, body in fm['scored']:
+            if any((fm['stem'] == f and sub in heading) for f, sub in pins):
+                _add_pick(rel, idx, body)
+    if not pinned_only:
+        for fm in file_meta:
+            rel, content = fm['rel'], fm['content']
+            if len(content) <= 700 and rel not in picked and used + len(content) <= total_cap:
+                picked[rel] = {-1}
+                file_used[rel] = len(content)
+                used += len(content)
+        scored_by_key = {(fm['rel'], idx): body for fm in file_meta for _, idx, _, body in fm['scored']}
+        for score, rel, idx in sorted(candidates, key=lambda x: (-x[0], x[1], x[2])):
+            if rel in picked and -1 in picked[rel]:
+                continue
+            body = scored_by_key[(rel, idx)]
+            if file_used.get(rel, 0) + len(body) + 50 > cap_per or used + len(body) + 50 > total_cap:
+                continue
+            _add_pick(rel, idx, body)
     unpicked: list[str] = []
-    for rel, content, n_secs, scored in file_meta:
+    for fm in file_meta:
+        rel, content, scored = fm['rel'], fm['content'], fm['scored']
         sel = picked.get(rel)
         if not sel:
-            titles = [h.lstrip('#').strip()[:16] for _, _, h, _ in scored if not h.startswith('（')][:4]
-            unpicked.append(f'`{rel}`（{'/'.join(titles)}）')
+            if not pinned_only:
+                titles = [h.lstrip('#').strip()[:16] for _, _, h, _ in scored if not h.startswith('（') and not h.startswith('# ') and not h.startswith('### ')][:4]
+                unpicked.append(f'`{rel}`（{'/'.join(titles)}）')
             continue
         lines.append(f'### {rel}')
         lines.append('')
         if -1 in sel:
-            lines.extend([content, ''])
+            lines.extend([_demote_small_full(content), ''])
         else:
             chosen = [s for s in scored if s[1] in sel]
             chosen.sort(key=lambda x: x[1])
-            for _, _, _, body in chosen:
-                lines.extend([body, ''])
-    if unpicked:
+            for _, idx, heading, body in chosen:
+                lines.extend([_render_world_chunk(heading, body, fm['parents'].get(idx, '')), ''])
+    if unpicked and not pinned_only:
         lines.append('> 其余世界设定小节未展开（按需定点 Read，勿整篇盲读）：' + '；'.join(unpicked[:8]) + '\n')
     return lines
 
@@ -254,11 +430,12 @@ def annotate_loop(loop: dict[str, Any]) -> dict[str, Any]:
             item['_true_meaning_status'] = '拟定真相/推测（truth_status 未标 canon_text 或 author_setting）：非正文已证事实，角色不得当作已知真相断言或回述'
     return item
 
-def _fit_blocks_to_budget(blocks: list[tuple[str, list[str], int, str]], budget: int, footer_reserve: int=520) -> str:
-    """Assemble pre-rendered lossless versions (richest -> leanest) per block under budget.
+def _fit_blocks_to_budget(blocks: list[tuple[str, list[str], int, str]], budget: int, footer_reserve: int=1200) -> str:
+    """Assemble versions under budget via priority-ordered round-robin degradation.
 
-    Each block tuple is (key, versions, priority, hint). priority 0 blocks are never downgraded.
-    Downgrades step from lowest-value (highest priority number) blocks first, one clean level at a time.
+    Each pass steps every still-downgradable block by one clean level (highest priority number
+    first) instead of exhausting one block down to its empty skeleton before touching others.
+    priority 0 blocks are never downgraded.
     """
 
     def assemble() -> str:
@@ -268,7 +445,7 @@ def _fit_blocks_to_budget(blocks: list[tuple[str, list[str], int, str]], budget:
     if budget <= 0:
         return text
     order = sorted(range(len(blocks)), key=lambda i: (-blocks[i][2], i))
-    for _ in range(2000):
+    for _ in range(500):
         if len(text) + footer_reserve <= budget:
             return text
         stepped = False
@@ -279,7 +456,8 @@ def _fit_blocks_to_budget(blocks: list[tuple[str, list[str], int, str]], budget:
                 choices[idx] += 1
                 text = assemble()
                 stepped = True
-                break
+                if len(text) + footer_reserve <= budget:
+                    return text
         if not stepped:
             break
     return text

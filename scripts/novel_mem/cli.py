@@ -53,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     context_parser.add_argument('--full', action='store_true', help='恢复全量模式：整篇世界规则+最近正文全文+完整卡片/事件/快照 JSON，且默认不设预算上限（除非另传 --budget）')
     context_parser.add_argument('--full-world', action='store_true', help='世界规则整篇全量加载（其余板块仍走紧凑与预算）')
     context_parser.add_argument('--full-recent', action='store_true', help='最近 recent_raw_chapters 章正文全量加载（其余板块仍走紧凑）')
+    context_parser.add_argument('--recent-full', type=int, default=None, help='附带最近 N 章正史全文供语感取样（默认取 project.json writer_recent_full=2；传 0 退回只带上一章结尾 1800 字）')
     context_parser.add_argument('--full-events', action='store_true', help='相关事件输出完整 JSON（其余板块仍走紧凑）')
     context_parser.add_argument('--world', action='append', default=[], help='只纳入指定世界设定文件（文件名或不含.md的文件名，可重复传）')
     context_parser.add_argument('--max-events', type=int, help='覆盖相关事件收录条数上限')
@@ -72,12 +73,16 @@ def build_parser() -> argparse.ArgumentParser:
     cd_parser.add_argument('--new-term', action='append', default=[], help='额外检查的候选设定新词（可重复传；自动生成 new_terms 建议 JSON）')
     cd_parser.add_argument('--min-chars', type=int, help='纯汉字下限（默认 project.json min_chinese_chars=2000）')
     cd_parser.add_argument('--max-chars', type=int, help='纯汉字上限（默认 project.json max_chinese_chars=3000）')
-    cd_parser.add_argument('--max-dialog-chars', type=int, help='对话单句字数上限（默认 project.json max_dialogue_sentence_chars=32）')
+    cd_parser.add_argument('--max-dialog-chars', type=int, help='对话单句字数上限（默认 project.json max_dialogue_sentence_chars=56，按。！？切分）')
     cd_parser.add_argument('--qc-min-score', type=int, default=85, help='quality_selfcheck 内嵌达标分（默认 85）')
     cd_parser.add_argument('--write-qc-report', type=Path, help='把完整 Markdown 质检报告直接写到指定路径（无需模型手写表格）')
     cd_parser.add_argument('--suggestions-out', type=Path, help='把各章 new_terms 建议 JSON 写到指定文件')
     cd_parser.add_argument('--strict', action='store_true', help='存在硬性问题时返回退出码 1')
     cd_parser.add_argument('--with-validate', action='store_true', help='同次运行 validate 并合并打印结果（免单独再跑一条 validate）；--strict 下 validate 有错误也返回 1')
+    cd_parser.add_argument('--style-ref-chapters', type=int, default=None, help='文风基线取本批之前最近几章正史（默认 project.json style_ref_chapters=5）')
+    cd_parser.add_argument('--style-strict', action='store_true', default=None, help='文风基线偏离也计硬性问题（默认只提醒不影响 PASS，除非 project.json style_strict=true）')
+    cd_parser.add_argument('--no-style', action='store_true', help='关闭文风基线对照')
+    cd_parser.add_argument('--ack', action='append', default=[], metavar='RULE_ID:理由', help='显式放行指定去味复核项（review_required），理由须≥2字；可加章号前缀如 39:em-dash-overuse:破折号模拟心声。退化硬伤不可 ack；未命中的 ack 会在报告中提醒清理')
     cd_parser.add_argument('--json', action='store_true', help='额外以 JSON 输出完整摘要（默认只输出紧凑文本报告）')
     ex_parser = subparsers.add_parser('excerpt', help='按 章:段号 批量提取精确非空段原句（可混取草稿与正史，替代反复 Grep/整章 Read）')
     ex_parser.add_argument('root', type=Path)
@@ -167,7 +172,7 @@ def _cmd_build_context(args: argparse.Namespace) -> int:
     from .io import estimate_tokens, parse_chapter_spec
     if args.chapter is None and (not args.chapters):
         raise ValueError('build-context 需指定 --chapter N 或 --chapters A-B')
-    content = build_context(args.root, parse_chapter_spec(args.chapters)[0] if args.chapters else args.chapter, args.character, args.keyword, outline_lookahead=args.outline_lookahead, full_character_history=args.full_character_history, full=args.full, budget=args.budget, full_world=args.full_world, full_recent=args.full_recent, full_events=args.full_events, only_world=args.world, max_events=args.max_events, max_loops=args.max_loops, batch_end=parse_chapter_spec(args.chapters)[-1] if args.chapters else args.end_chapter)
+    content = build_context(args.root, parse_chapter_spec(args.chapters)[0] if args.chapters else args.chapter, args.character, args.keyword, outline_lookahead=args.outline_lookahead, full_character_history=args.full_character_history, full=args.full, budget=args.budget, full_world=args.full_world, full_recent=args.full_recent, full_events=args.full_events, only_world=args.world, max_events=args.max_events, max_loops=args.max_loops, batch_end=parse_chapter_spec(args.chapters)[-1] if args.chapters else args.end_chapter, recent_full=args.recent_full)
     if args.output:
         output = args.output
         if not output.is_absolute():
@@ -186,7 +191,7 @@ def _cmd_build_context(args: argparse.Namespace) -> int:
 
 def _cmd_check_draft(args: argparse.Namespace) -> int:
     from .draft import run_check_draft
-    summary, report = run_check_draft(args.root, args.draft, extra_new_terms=args.new_term, min_chars=args.min_chars, max_chars=args.max_chars, max_dialog_chars=args.max_dialog_chars, qc_min_score=args.qc_min_score, write_qc_report=args.write_qc_report, suggestions_out=args.suggestions_out, with_validate=args.with_validate)
+    summary, report = run_check_draft(args.root, args.draft, extra_new_terms=args.new_term, min_chars=args.min_chars, max_chars=args.max_chars, max_dialog_chars=args.max_dialog_chars, qc_min_score=args.qc_min_score, write_qc_report=args.write_qc_report, suggestions_out=args.suggestions_out, with_validate=args.with_validate, style_ref_chapters=args.style_ref_chapters, style_strict=args.style_strict, no_style=args.no_style, acks=args.ack)
     print(report)
     if args.json:
         print(json.dumps(summary, ensure_ascii=False))
