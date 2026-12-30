@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     mt_parser.add_argument('--keep-refs', type=int, help='主档保留最近 N 条去重 source_refs（默认 project.json character_source_refs_keep=30）')
     mt_parser.add_argument('--dry-run', action='store_true', help='只预演报告不写入任何文件')
     mt_parser.add_argument('--character', action='append', default=[], help='只整理指定人物ID（可重复传）')
+    mt_parser.add_argument('--annotate', type=Path, help='生命周期批注 JSON：{"EV-000012-01": {"durability": "episodic"}}；不给则按规范默认 persistent/current/supersedes=[] 回填')
+    mt_parser.add_argument('--annotate-chapter', action='append', type=int, default=[], help='只回填指定章节的事件（可重复传），用于增量补齐旧章')
     context_parser = subparsers.add_parser('build-context', help='按章节、人物和关键词组装基础上下文（含世界规则与后续细纲前瞻）')
     context_parser.add_argument('root', type=Path)
     context_parser.add_argument('--chapter', type=int, help='起始章节号（与 --chapters 二选一；--chapters 19-21 时自动取 19）')
@@ -80,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     cd_parser.add_argument('--strict', action='store_true', help='存在硬性问题时返回退出码 1')
     cd_parser.add_argument('--with-validate', action='store_true', help='同次运行 validate 并合并打印结果（免单独再跑一条 validate）；--strict 下 validate 有错误也返回 1')
     cd_parser.add_argument('--style-ref-chapters', type=int, default=None, help='文风基线取本批之前最近几章正史（默认 project.json style_ref_chapters=5）')
-    cd_parser.add_argument('--style-strict', action='store_true', default=None, help='文风基线偏离也计硬性问题（默认只提醒不影响 PASS，除非 project.json style_strict=true）')
+    cd_parser.add_argument('--style-strict', action='store_true', default=None, help='文风基线偏离计硬性问题（默认不改 PASS，但须逐条三态裁决并写保留理由；project.json style_strict=true 亦硬拦）')
     cd_parser.add_argument('--no-style', action='store_true', help='关闭文风基线对照')
     cd_parser.add_argument('--ack', action='append', default=[], metavar='RULE_ID:理由', help='显式放行指定去味复核项（review_required），理由须≥2字；可加章号前缀如 39:em-dash-overuse:破折号模拟心声。退化硬伤不可 ack；未命中的 ack 会在报告中提醒清理')
     cd_parser.add_argument('--json', action='store_true', help='额外以 JSON 输出完整摘要（默认只输出紧凑文本报告）')
@@ -97,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     ra_parser.add_argument('--budget', type=int, default=48000, help='盲审包字符预算硬上限（默认 48000，包体不随总章数线性膨胀；传 0 表示不限预算）')
     ra_parser.add_argument('--output', type=Path, help='盲审包输出路径（默认 context/盲读审校包_第N章.md 或 第A-B章.md）')
     ra_parser.add_argument('--force', action='store_true', help='允许覆盖同名盲审包文件')
+    ra_parser.add_argument('--blind-timeout', type=int, default=180, help='单盲读子代理硬时限秒数（默认 180=3 分钟；4—6 章建议 240 秒；硬区间 60—300 秒）')
     ra_parser.add_argument('--json', action='store_true', help='额外以 JSON 输出白名单路径与子代理派发提示')
     return parser
 
@@ -147,6 +150,16 @@ def _cmd_maintain(args: argparse.Namespace) -> int:
     from .lifecycle import maintain_project
     for message in maintain_project(args.root, keep=args.keep, keep_refs=args.keep_refs, dry_run=args.dry_run, character_ids=args.character):
         print(message)
+    if args.annotate is not None or args.annotate_chapter:
+        from .lifecycle_report import backfill_lifecycle
+        annotate = {}
+        if args.annotate is not None:
+            ap = args.annotate if args.annotate.is_absolute() else args.root.resolve() / args.annotate
+            annotate = json.loads(ap.read_text(encoding='utf-8'))
+            if not isinstance(annotate, dict):
+                raise ValueError('--annotate JSON 顶层必须是对象：{"EV-...": {...}}')
+        for message in backfill_lifecycle(args.root, annotate=annotate, dry_run=args.dry_run, only_chapters=list(args.annotate_chapter or [])):
+            print(message)
     return 0
 
 def _cmd_audit(args: argparse.Namespace) -> int:
@@ -251,7 +264,8 @@ def _cmd_terms(args: argparse.Namespace) -> int:
 
 def _cmd_reader_audit(args: argparse.Namespace) -> int:
     from .blind import build_reader_audit_pack
-    info = build_reader_audit_pack(args.root, draft_paths=args.draft, chapters_spec=args.chapters, recent_full=args.recent_full, budget=args.budget)
+    bt = max(60, min(300, int(getattr(args, 'blind_timeout', 180) or 180)))
+    info = build_reader_audit_pack(args.root, draft_paths=args.draft, chapters_spec=args.chapters, recent_full=args.recent_full, budget=args.budget, blind_timeout=bt)
     out_p: Path | None = None
     if args.output is not None:
         out_p = args.output if args.output.is_absolute() else args.root.resolve() / args.output
@@ -262,14 +276,14 @@ def _cmd_reader_audit(args: argparse.Namespace) -> int:
         raise ValueError(f'盲审包已存在：{out_p}；如需覆盖请加 --force，或直接读取该路径')
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(info['content'], encoding='utf-8')
-    dispatch = f'你是只读审校员，从现在起做一个普通追更读者，全程只读、不要创建或修改任何文件。第一步请完整 Read 盲读审校包：{out_p.resolve()}\n严格遵守包内第〇节阅读边界与第六节报告格式（严禁打开 memory/、outlines/、项目设定文档、context/ 下其他文件及未列入清单的草稿；包外 Grep 仅限 {info['canon_grep_dir']} 且 output_mode=content、head_limit≤25、上下文行≤1；Read 仅限章号<{info['first_chapter']} 的正史且带 offset/limit，limit≤20，严禁整章通读或把更晚章节当已知信息）。先顺读包内第一至四节凭第一感记疑点，再查证据附录与定点回查，最后按包内报告格式节直接在回复里输出 A/B/C 三级报告（①位置②感受③依据④方向四要素，每条硬顶200字、总评≤60字、整份≤3000字），读完审完任务即结束。'
+    dispatch = f'你是只读审校员（本轮两名独立盲读员之一，彼此不交流），从现在起做一个普通追更读者，全程只读、不要创建或修改任何文件。你的硬时限为 {bt} 秒：超时即视为任务失败，因此“按时交出报告”优先于“把每个疑点查到底”。第一步请用 1—2 次带足 limit 的 Read 读完盲读审校包：{out_p.resolve()}\n严格遵守包内第〇节阅读边界与第六节报告格式（严禁打开 memory/、outlines/、项目设定文档、context/ 下其他文件及未列入清单的草稿；包外 Grep 仅限 {info['canon_grep_dir']} 且 output_mode=content、head_limit≤25、上下文行≤1；Read 仅限章号<{info['first_chapter']} 的正史且带 offset/limit，limit≤20，严禁整章通读或把更晚章节当已知信息）。先顺读包内第一至四节凭第一感记疑点，再只对高价值疑点查证据附录与定点回查。硬工具预算：全部 Read+Grep 合计不超过 20 次（其中包外 Grep+Read 合计不超过 8 次）；剩余最后 60 秒或工具次数将尽时，立即停止一切新的 Read/Grep、不再补查任何疑点，直接按包内报告格式节在最终回复里输出 A/B/C 三级报告（①位置②感受③依据④方向四要素，每条硬顶200字、总评≤60字、整份≤3000字；未查完的疑点宁可不写或标“未复核”放 B 级），写完立即结束回复，严禁超时。'
     st = info.get('pack_stats', {})
     print(f'已生成盲读审校包：{out_p.resolve()}（{info['chars']} 字符，预算上限 {args.budget if args.budget > 0 else "不限"}；前序正史 {info['prior_canon_count']} 章/近 {len(info['recent_full_chapters'])} 章全文；零命中候选词 {len(info.get('zero_hit_candidates', []))} 个；未读取任何大纲/设定/账本）')
     print('【干净子代理派发提示（复制给新 Agent / 新会话即可）】')
     print(dispatch)
-    print('盲审闭环：每轮换全新只读子代理（严禁 resume/复用或喂上轮报告）；最多 3 轮、争取第 2 轮收工（无新增 A 级硬伤且质检 PASS 即收）；loop 结束后删除本盲审包。')
+    print(f'盲审闭环：每轮在同一消息里并行派两个全新只读子代理（同一盲审包、互不串味，严禁 resume/复用或互喂/喂上轮报告；用 subagent_type="general-purpose" 加只读约束，run_in_background=True，max_turns=12）；单代理硬时限 {bt} 秒，主会话用 TaskOutput(block=True, timeout={bt * 1000 + 30000}) 限时收割，超时未交则用 TaskStop 停止该子代理、用另一份有效报告加主会话 excerpt 核证完成本轮裁决，严禁同轮重派第三个子代理补盲审；一轮 = 双盲读报告合并去重 + 一次裁决修订，最多 3 轮、争取第 2 轮收工（无未清 A 级硬伤且质检 PASS 即收）；loop 结束后删除本盲审包。')
     if args.json:
-        print(json.dumps({'pack_path': str(out_p.resolve()), 'chars': info['chars'], 'budget': args.budget, 'pack_stats': st, 'zero_hit_candidates': info.get('zero_hit_candidates', []), 'whitelist_paths': info['whitelist_paths'], 'canon_grep_dir': info['canon_grep_dir'], 'dispatch_prompt': dispatch}, ensure_ascii=False, indent=2))
+        print(json.dumps({'pack_path': str(out_p.resolve()), 'chars': info['chars'], 'budget': args.budget, 'blind_timeout': bt, 'pack_stats': st, 'zero_hit_candidates': info.get('zero_hit_candidates', []), 'whitelist_paths': info['whitelist_paths'], 'canon_grep_dir': info['canon_grep_dir'], 'dispatch_prompt': dispatch}, ensure_ascii=False, indent=2))
     return 0
 
 def main() -> int:

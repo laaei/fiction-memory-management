@@ -29,7 +29,17 @@ def _promote_prepare_stage(root, card_path, chapter_file, update_outline):
             raise ValueError(f'事件 {ce.get('id', idx)} 的 source.chapter 必须等于 {chapter}')
         full_ev: dict[str, Any] = {'status': 'canon_text', 'time_start': None, 'time_end': None, 'location_id': None, 'participants': ce.get('participants') or card.get('participants') or [], 'causes': [], 'consequences': [], 'tags': []}
         full_ev.update(ce)
-        full_events.append(full_ev)
+        full_ev.setdefault('durability', 'persistent')
+        full_ev.setdefault('currency', 'current')
+        full_ev.setdefault('supersedes', [])
+        ordered_ev: dict[str, Any] = {}
+        for k in ('id', 'status', 'durability', 'currency', 'supersedes', 'fact'):
+            if k in full_ev:
+                ordered_ev[k] = full_ev[k]
+        for k, v in full_ev.items():
+            if k not in ordered_ev:
+                ordered_ev[k] = v
+        full_events.append(ordered_ev)
     stored_card = dict(card)
     stored_card['status'] = 'canon_text'
     stored_card['events'] = full_events

@@ -121,6 +121,11 @@ def maintain_character(root: Path, char_path: Path, keep_hist: int, keep_know: i
     return {'character_id': cid, 'moved': moved, 'dirty_main': dirty_main}
 
 def apply_supersedes(retained: list[dict[str, Any]], full_events: list[dict[str, Any]], card_supersedes: Any=None) -> None:
+    for obj in retained + full_events:
+        if isinstance(obj, dict):
+            obj.setdefault('durability', 'persistent')
+            obj.setdefault('currency', 'current')
+            obj.setdefault('supersedes', [])
     by_id: dict[str, dict[str, Any]] = {}
     for obj in retained + full_events:
         if isinstance(obj.get('id'), str) and obj['id']:

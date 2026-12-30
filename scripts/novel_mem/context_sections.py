@@ -378,7 +378,8 @@ def select_world_lines(root: Path, config: dict[str, Any], keywords: list[str], 
             for _, idx, heading, body in chosen:
                 lines.extend([_render_world_chunk(heading, body, fm['parents'].get(idx, '')), ''])
     if unpicked and not pinned_only:
-        lines.append('> 其余世界设定小节未展开（按需定点 Read，勿整篇盲读）：' + '；'.join(unpicked[:8]) + '\n')
+        _files = sorted({u.split('`')[1] for u in unpicked if '`' in u})
+        lines.append('> 其余世界设定文件未展开（按需定点 Read）：' + '、'.join(_files[:8]) + '\n')
     return lines
 
 def world_index_only_lines(root: Path) -> list[str]:
@@ -392,20 +393,193 @@ def world_index_only_lines(root: Path) -> list[str]:
     lines.append('')
     return lines
 
+def _item_text(item: Any, max_chars: int = 70) -> str:
+    """Flatten a ledger list item into a compact plain string (no JSON wrappers/source_event_ids)."""
+    if isinstance(item, str):
+        return _short_plain(item, max_chars)
+    if isinstance(item, dict):
+        if 'after' in item and ('field' in item or 'entity_id' in item):
+            return _short_plain(f"{item.get('field', '')}→{_short_plain(item.get('after'), max_chars)}", max_chars + 16)
+        if 'note' in item:
+            extra = [f"{k}:{_short_plain(v, 30)}" for k, v in item.items() if k not in ('note', 'about_event_id', 'belief', 'source_event_ids') and v not in (None, '', [], {})]
+            raw = str(item.get('note') or '') + (('；' + '；'.join(extra)) if extra else '')
+            return _short_plain(raw, max_chars)
+        parts = [f"{k}:{_short_plain(v, 35)}" if isinstance(v, (dict, list)) else f"{k}:{v}" for k, v in item.items() if k not in ('source_event_ids', 'source_refs') and v not in (None, '', [], {})]
+        return _short_plain('；'.join(parts), max_chars)
+    return _short_plain(item, max_chars)
+
+
+_CS_LABEL = {
+    'identity': '身份', 'location': '位置', 'injury': '伤势', 'possessions': '持有', 'ability_state': '能力',
+    'goal': '目标', 'mental_state': '心态', 'match_status': '赛果', 'note': '备注', 'star_gift_change': '星赐',
+    'star_meridian_progress': '开脉进度', 'model_state': '模型', 'old_injury_admitted': '旧案自述', 'plan': '计划',
+    'physical': '身体', 'star_gift_reserve': '星元余量', 'team_stance': '分工', 'max_punch': '测力',
+    'attitude_to_protagonist': '对楚态度', 'medical_red_lines': '医令红线', 'public_identity': '明面身份',
+}
+_HIST_ALIAS_SKIP = {
+    'injury_and_foundation': 'injury', 'wrist_state': 'injury', 'medical_red_lines': 'injury',
+    'ability_and_insight': 'ability_state', 'immediate_goal': 'goal', 'mental_note': 'mental_state',
+    'ties': 'unresolved_ties', 'star_meridian_progress': 'ability_state',
+}
+
+
+def _dedup_cs_clauses(cs_clean: dict[str, Any]) -> dict[str, str]:
+    """Drop clauses inside later fields that already appeared verbatim in earlier fields; keep all fields/values."""
+    seen_parts: list[str] = []
+    out: dict[str, str] = {}
+    for k, v in cs_clean.items():
+        if isinstance(v, str):
+            s = v
+        elif isinstance(v, list) and all(isinstance(x, str) for x in v):
+            s = '、'.join(v)
+        else:
+            s = json.dumps(v, ensure_ascii=False)
+        parts = [p.strip() for p in re.split(r'[；;]', s) if p.strip()]
+        kept = [p for p in parts if not any(p in sp for sp in seen_parts)]
+        for p in kept:
+            seen_parts.append(p)
+        out[k] = '；'.join(kept) if kept else s
+    return out
+
+
+_COG_GAP_MARKERS = ('不知', '未知', '误以为', '怀疑', '猜测', '未确认', '存疑', '错认', '隐瞒', '尚不', '不解', '不确定')
+
+
+def format_character_compact_lines(record: dict[str, Any], keywords: list[str] | None=None, char_names: dict[str, str] | None=None, ds_text: str='') -> list[str]:
+    """High-density character view: all valid current_state kept once; no stale history, duplicate cognition or JSON wrapper."""
+    char_names = char_names or {}
+    cs_raw = record.get('current_state') or {}
+    cs_clean = {k: v for k, v in cs_raw.items() if v not in (None, '', [], {})} if isinstance(cs_raw, dict) else {}
+    cs_disp = _dedup_cs_clauses(cs_clean)
+    lines: list[str] = []
+    last_app = record.get('last_appearance')
+    la_s = f'(末出{last_app})' if last_app else ''
+    cs_blob = json.dumps(cs_clean, ensure_ascii=False)
+    if cs_disp:
+        cs_txt = '；'.join(f"{_CS_LABEL.get(str(k), str(k))}：{_short_plain(v, 140)}" for k, v in cs_disp.items())
+        lines.append(f'- 状态{la_s}：{cs_txt}')
+    else:
+        lines.append(f'- 状态{la_s}：详见档案')
+    sp_parts: list[str] = []
+    ss = record.get('speech_style')
+    se = record.get('speech_example')
+    if isinstance(ss, str) and ss.strip() and not (record.get('name') and str(record['name']) in ds_text):
+        sp_parts.append('口吻：' + _short_plain(ss, 70))
+    if isinstance(se, str) and se.strip() and se.strip() not in ds_text:
+        sp_parts.append('例句：' + _short_plain(se, 36))
+    if sp_parts:
+        lines.append('- ' + '｜'.join(sp_parts))
+    rel = record.get('relationships')
+    if isinstance(rel, list) and rel:
+        kws = [k for k in keywords or [] if len(k) >= 2]
+        if kws:
+            rel = sorted(rel, key=lambda x: 0 if any((k in json.dumps(x, ensure_ascii=False) for k in kws)) else 1)
+        rparts: list[str] = []
+        for x in rel[:2]:
+            if isinstance(x, dict):
+                tgt = str(x.get('target') or '')
+                tname = char_names.get(tgt)
+                tgt_s = tname if (tname and tname != tgt) else tgt
+                tp = f"[{x['type']}]" if x.get('type') else ''
+                note = str(x.get('note') or '').strip()
+                for prefix in (f"{tgt_s}，", f"{tgt_s}:", f"{tgt_s}：", f"{tgt}，", f"{tgt}:", f"{tgt}："):
+                    if note.startswith(prefix):
+                        note = note[len(prefix):]
+                nt = _short_plain(note, 28)
+                rparts.append(f"{tgt_s}{tp}：{nt}" if nt else f"{tgt_s}{tp}")
+            else:
+                rparts.append(_item_text(x, 40))
+        rparts = list(dict.fromkeys(r for r in rparts if r))
+        if rparts:
+            lines.append('- 关系：' + '；'.join(rparts))
+    ties = record.get('unresolved_ties')
+    ties_blob = json.dumps(ties or [], ensure_ascii=False)
+    if isinstance(ties, list) and ties:
+        tparts: list[str] = []
+        for x in ties:
+            t = _item_text(x, 48)
+            if t and t not in tparts:
+                tparts.append(t)
+            if len(tparts) >= 3:
+                break
+        if tparts:
+            lines.append('- 未结：' + '；'.join(tparts))
+    hist = record.get('state_history') or []
+    if isinstance(hist, list) and hist:
+        fresh: list[dict] = []
+        for h in reversed(hist):
+            if not isinstance(h, dict):
+                continue
+            fld, val = h.get('field'), h.get('value')
+            if fld == 'summary' or (fld and fld in cs_clean) or val in (None, ''):
+                continue
+            alias_of = _HIST_ALIAS_SKIP.get(str(fld))
+            if alias_of and (alias_of in cs_clean or (alias_of == 'unresolved_ties' and ties)):
+                continue
+            hch = h.get('chapter')
+            if isinstance(hch, int) and isinstance(last_app, int) and hch < last_app - 8:
+                continue
+            vs = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+            if vs in cs_blob or vs in ties_blob:
+                continue
+            fresh.append(h)
+            if len(fresh) >= 2:
+                break
+        if fresh:
+            _hp = [f"第{h.get('chapter', '?')}章{(_CS_LABEL.get(str(h['field']), str(h['field'])) + '：') if h.get('field') else ''}{_short_plain(h.get('value'), 38)}" for h in reversed(fresh)]
+            lines.append("- 补充变化：" + '；'.join(_hp))
+    know = record.get('knowledge') or []
+    if isinstance(know, list) and know:
+        kparts: list[str] = []
+        for x in reversed(know):
+            if len(kparts) >= 2:
+                break
+            if isinstance(x, dict):
+                nt = str(x.get('note') or x.get('content') or x.get('fact') or '')
+                bel = x.get('belief')
+                kch = x.get('chapter')
+                if not isinstance(kch, int):
+                    m_ev = re.search(r'EV-0*(\d+)-', str(x.get('about_event_id') or ''))
+                    kch = int(m_ev.group(1)) if m_ev else None
+                if isinstance(kch, int) and isinstance(last_app, int) and kch < last_app - 25:
+                    continue
+                if (bel in (None, 'knows') and not any(mk in nt for mk in _COG_GAP_MARKERS)):
+                    continue
+                nts = _short_plain(nt, 52)
+                if nts and nts[:18] not in cs_blob and nts[:18] not in ties_blob:
+                    tag = '' if bel in (None, 'knows') else f'{bel}：'
+                    kparts.append(tag + nts)
+        kparts.reverse()
+        if kparts:
+            lines.append('- 认知差：' + '；'.join(kparts))
+    return lines
+
+
 def format_event_compact(event: dict[str, Any], char_names: dict[str, str]) -> str:
     src = event.get('source') or {}
     ch = src.get('chapter')
     ps = src.get('paragraphs')
-    path = src.get('path') or (f'manuscript/chapters/{ch:06d}.md' if isinstance(ch, int) else 'memory/events.jsonl')
+    if isinstance(ps, list) and ps:
+        pstr_loc = f'段{ps[0]}' if len(ps) == 1 or ps[0] == ps[-1] else f'段{ps[0]}-{ps[-1]}'
+    elif ps is not None:
+        pstr_loc = f'段{ps}'
+    else:
+        pstr_loc = ''
+    if isinstance(ch, int):
+        loc = f'第{ch}章{pstr_loc}'
+    else:
+        path = str(src.get('path') or 'memory/events.jsonl').replace('\\', '/')
+        loc = f"{path.rsplit('/', 1)[-1]}{pstr_loc}"
     fact = (event.get('fact') or '').replace('\n', ' ').strip()
-    if len(fact) > 145:
-        fact = fact[:145] + '…'
-    quote = (src.get('quote') or '').replace('\n', '').strip()
-    if len(quote) > 36:
-        quote = quote[:36] + '…'
-    names = [char_names.get(str(p), str(p)) for p in event.get('participants') or []][:4]
-    pstr = '、'.join(names)
-    return f'- {event.get('id')}（{path} 段{ps}）｜{fact}' + (f'｜{pstr}' if pstr else '') + (f'｜原句：“{quote}”' if quote else '')
+    fact_s = _short_plain(fact, 120)
+    names: list[str] = []
+    for p in event.get('participants') or []:
+        nm = char_names.get(str(p), str(p))
+        if nm and nm not in fact and nm not in names:
+            names.append(nm)
+    names = names[:4]
+    return f"- {event.get('id')}（{loc}）｜{fact_s}" + ('｜' + '、'.join(names) if names else '')
+
 
 def compact_loop(loop: dict[str, Any]) -> dict[str, Any]:
     ann = annotate_loop(loop)

@@ -60,4 +60,10 @@ def audit_project(root: Path) -> tuple[list[str], list[str], list[str]]:
             advisories.append(f'设定文档中尚未在正史正文出现过的未登记候选名词共 {len(t_unintro_cands)} 个（如 {'、'.join(t_unintro_cands[:8])} 等）；本章若首次使用须准备读者解释。')
     except (ValueError, json.JSONDecodeError):
         pass
+    all_events: list[dict[str, Any]] = []
+    for _, ev in iter_jsonl(root / 'memory' / 'events.jsonl'):
+        if isinstance(ev, dict):
+            all_events.append(ev)
+    from .lifecycle_report import lifecycle_hygiene_advisories
+    advisories.extend(lifecycle_hygiene_advisories(root, all_events, load_config(root)))
     return (errors, warnings, advisories)

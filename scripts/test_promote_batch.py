@@ -190,6 +190,12 @@ class PromoteBatchTests(NmCoreFixtures, unittest.TestCase):
         evs = self.read_events_lines()
         ev_map = {e['id']: e for e in evs}
         self.assertEqual('current', ev_map['EV-000003-01'].get('currency', 'current'))
+        self.assertEqual('persistent', ev_map['EV-000003-01'].get('durability'))
+        self.assertEqual('current', ev_map['EV-000003-01'].get('currency'))
+        self.assertEqual([], ev_map['EV-000003-01'].get('supersedes'))
+        card3_ev = {e['id']: e for e in card3['events']}
+        self.assertEqual('persistent', card3_ev['EV-000003-01'].get('durability'))
+        self.assertEqual([], card3_ev['EV-000003-01'].get('supersedes'))
         fs = [json.loads(l) for l in (self.root / 'memory' / 'foreshadowing.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()][0]
         self.assertEqual('resolved', fs['status'])
         self.assertEqual('EV-000005-01', fs['payoff_event_id'])

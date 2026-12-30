@@ -251,7 +251,7 @@ CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--fu
 
 - `style_anchor_chapters`（默认 `[]`）：非空且有 `< 本批起始章` 的可用锚点正文时，文风基线改取这些锚点章，`style_baseline['source'] = 'anchor'`；未配置或锚点不可用时取 `style_ref_chapters` 最近章并标 `'source': 'recent'`。
 - `style_ref_chapters`（默认 `5`）：无可用锚点时的基线章数，取 `min(本批草稿章号)` 之前的最近 N 章正史正文（只扫 `manuscript/chapters/` 数字文件名，不含待审草稿），CLI `--style-ref-chapters N` 覆盖；起始章前无正史则自动跳过并在报告注明。
-- `style_strict`（默认 `false`）：默认文风偏离仅作**软提醒**打印在「文风基线对照」块并写入 `chapter_results[i].style_warnings`（以及 `--write-qc-report` 报告），**不计入 `issues`、不影响 PASS**。加 `--style-strict` 或设 `style_strict: true` 后，每条偏离同时作为硬性问题追加进 `issues`/`hard_issues`（CLI 显式 `--style-strict` 优先于配置；`--no-style` 完全关闭文风计算）。
+- `style_strict`（默认 `false`）：默认文风偏离仅作**软提醒**打印在「文风基线对照」块并写入 `chapter_results[i].style_warnings`（以及 `--write-qc-report` 报告），**不计入 `issues`、不改 PASS 布尔值**。但续写流程要求对 `style_warnings` 逐条做“合理可改／合理保留（写明章型与段号理由）／误报”三态裁决，默认尽量改净有效项而非整批说明后保留。加 `--style-strict` 或设 `style_strict: true` 后，每条偏离同时作为硬性问题追加进 `issues`/`hard_issues`（CLI 显式 `--style-strict` 优先于配置；`--no-style` 完全关闭文风计算）。
 - 指标口径与容差（基准章与草稿用同一函数 `style_features_from_text` 计算，按 `。！？!?` 切句且过滤汉字数 <2 的碎片，对话按 `“...”` / `「...」` 内汉字计数）：
   - 平均句长偏差 `> max(5.0, 基线×0.28)` 字；
   - 句长标准差超出基线的 `0.65—1.5` 倍；
@@ -296,11 +296,11 @@ CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--fu
   - 命中并使用的 ack 写入 `summary['deslop_acks_used']`（`[{'scope', 'reason'}]`）与终端/质检报告；**未命中任何复核项的 `--ack`** 写入 `summary['deslop_unused_acks']` 并在终端提示删除，但不单独判 FAIL。
 - `deslop_review_strict`（默认 `true`）：为 `false` 时未 ack 的复核项降级进软提醒，不卡 `summary['ok']`（单书不想用摩擦门禁时用；默认推荐保留摩擦）。
 
-**3. 软提醒（不影响 PASS，`deslop_hints` 汇总，默认每章上限 `deslop_soft_cap_per_chapter: 14` 条）**
+**3. 软提醒（不改 PASS 布尔值，续写流程须逐条三态裁决；`deslop_hints` 汇总，默认每章上限 `deslop_soft_cap_per_chapter: 14` 条）**
 
 - 单次低频模板句式：`voice-contrast`（`声音/嗓音/语调/语气` 后接 `不`（可前缀 `并`）+ `大/高/响/亮` 单字或 `很淡`，且 ≤16 个非句末标点字符内出现 `却/但/偏`，如 `声音不高…却`、`语气很淡，但` 匹配，`声音很大…却` 不匹配）、`negation-parade`（`没有X，没有Y，`）、`reverse-not-is`（`是A，不是B`）、`not-is-comparison`（`不是A，是B` 且非“是因为/是才”等自然因果句），每类正文旁白最多列 2 条段号定位；外加只剩 1 处的辩证腔与平静比喻，以及 `dramatic-adverb-tic` 戏剧副词软提示（旁白 `死寂/轰然/骤然/猛地/瞬间/齐刷刷/硬生生/当场/顿时/刹那/霎时` ≥6 处且 ≥2.0/千字）。
 - `dialogue-written-tic`（台词内腔调软提示，最多 3 条）：台词内命中公文连接词（`然而/此外/因此/与此同时/总而言之/不仅如此/事实上/毫无疑问/显而易见/换句话说/综上所述`）或自我情绪心理解说（`我(真的/其实)?(很/非常/十分/特别)?(生气/难过/…)[，,]因为`）各计 1 处直接提示（支持 `.deslop-whitelist` 字面豁免）；翻译腔垫话（`你知道吗/相信我/听着/我向你保证/我答应你`）全章 ≥ `deslop_dialogue_filler_min`（默认 `3`）处才报（单章 1—2 处人类常用不误报）。与 `qc.dialog_style_hints`（结果在 `dialog_hints`，含四连逗号电报链、三连等长分句、赛制参数播报、客套开场，不扣 `flavor_score`）相互独立。
-- 细纲原句照搬：用 `parse_outline_rows` 找到同章细纲行，剔除首末列与状态列、剥掉 `` `...` `` 代码段和 `“...”`/`「...」` 声明锚句后只留汉字，与正文汉字连续重合 ≥ `deslop_outline_copy_min_chars`（默认 `16`）时报最多 3 条（`min_chars` 下限钳到 8）。细纲是剧情约束不是句子模板；提示仅软提醒，不卡 PASS。
+- 细纲原句照搬：用 `parse_outline_rows` 找到同章细纲行，剔除首末列与状态列、剥掉 `` `...` `` 代码段和 `“...”`/`「...」` 声明锚句后只留汉字，与正文汉字连续重合 ≥ `deslop_outline_copy_min_chars`（默认 `16`）时报最多 3 条（`min_chars` 下限钳到 8）。细纲是剧情约束不是句子模板；提示不改 PASS 布尔值，但续写流程默认优先改写正文句子承载消除照搬并复检，仅在专有名词或声明锚句重合等特殊情形写明理由保留。
 
 **4. 书级字面白名单 `.deslop-whitelist`**
 
@@ -361,7 +361,9 @@ CLI 单块恢复全量开关（不必动整包预算）：`--full-world`、`--fu
 - `chapter_file`（可选）：单章或多章草稿 `.md` 路径（相对项目根或绝对路径）。支持多章合写文件——脚本按 `# 第X章` 标题自动拆出目标单章交给 `promote`；省略时在 `drafts/**/*.md` 中唯一定位该章。
 - `title`、`summary`、`pov`、`time_start`、`time_end`、`location`（均可选）：`title` 省略时取首行标题去掉“第X章”前缀；`summary` 省略时用本章各事件 `fact` 以“；”拼接；`pov` 支持姓名自动转 CH-ID。
 - `participants`（可选）：姓名/别名/CH-ID 数组；省略时按所有人物档案的 `name`（长度≥1）与 `aliases`（长度≥2）扫描正文自动生成 CH-ID 列表（排除标题行）。纯路人/群体称谓请写进 `summary`，不要写进 `participants`。
-- `events`（必填，建议 2—5 条跨章持久事实）：每项必含非空 `fact` 与连续原文 `quote`（禁 `…`/`...` 拼接）；`id` 省略时为 `EV-{ch:06d}-{seq:02d}`；`paragraphs` 省略时按 `quote` 在定稿正文非空行（含 `# 标题` 从 1 计）自动定位单段或跨段最小区间（定位不到立即报错）；显式给 `paragraphs` 时强校验引文确实落在该区间内。`participants` 省略继承本章 `participants`；`status` 固定 `canon_text`，`source.path` 固定 `manuscript/chapters/{ch:06d}.md`。`durability`、`currency`、`supersedes`、`tags` 等原事件字段原样支持；`causes`/`consequences`/`supersedes` 支持本章整数序号自动展开。
+- `events`（必填，建议 2—5 条跨章持久事实）：每项必含非空 `fact` 与连续原文 `quote`（禁 `…`/`...` 拼接）；`id` 省略时为 `EV-{ch:06d}-{seq:02d}`；`paragraphs` 省略时按 `quote` 在定稿正文非空行（含 `# 标题` 从 1 计）自动定位单段或跨段最小区间（定位不到立即报错）；显式给 `paragraphs` 时强校验引文确实落在该区间内。`participants` 省略继承本章 `participants`；`status` 固定 `canon_text`，`source.path` 固定 `manuscript/chapters/{ch:06d}.md`。`durability`、`currency`、`supersedes`、`tags` 等原事件字段原样支持；`causes`/`consequences`/`supersedes` 支持本章整数序号自动展开。**`durability`/`currency`/`supersedes` 三个生命周期字段未写时由 `promote-batch`（与单章 `promote`）自动落盘为默认值 `persistent`/`current`/`[]`**（保证每条事件都显式带三字段，不靠“缺省视为”隐式约定）；需要 `episodic`（单章动作流水）、`closed`（一次性事项已闭合）或 `supersedes`（新事件取代旧事件）时必须在输入 JSON 里显式写，脚本不会替你猜。卡内事件与 `events.jsonl` 同步写入同一组字段。
+
+**旧事件生命周期回填**：`python <NM> maintain <root> --annotate <批注.json> [--annotate-chapter N ...] [--dry-run]` 会读取 `{"EV-000012-01": {"durability": "episodic"}, ...}`（未批注事件补默认 `persistent`/`current`/`[]`；批注里写 `supersedes` 会把目标旧事件标 `superseded` 并写 `superseded_by`），同步章节卡内对应事件字段，**不改 `fact`/`status`/`source`**；可重复执行（幂等）。`audit` 的审校提示会列出 episodic/closed 条数、已显式写入字段的章数，以及尚未写入生命周期字段的旧章（默认从 `lifecycle_advisory_min_chapter=25` 起检查）。
 - 本章事件序号简写：凡 `causes`、`consequences`、`supersedes`、`source_event_ids`、`about_event_id`、`foreshadowing.events`、`payoff_event_id` 中的整数（或纯数字字符串）均解析为本章 `EV-{ch:06d}-{n:02d}`（越界报错），非数字字符串（如 `EV-000024-05`）原样作为既有事件 ID 引用。
 - `characters`（可选对象）：键为角色姓名/别名/CH-ID，值为更新对象：
   - `current_state` 或 `state` 子对象 + 任何非保留顶层键：合并进人物 `current_state`，自动写入卡片 `state_changes`（含 `before`/`after`/`source_event_ids`）与人物 `state_history`（`{chapter, field, value, source_event_ids}`，每字段一条）；默认 `source_event_ids` 取该角色在本章作为参与人的事件（无则本章末条事件），可用 `source_event_ids` 覆盖。

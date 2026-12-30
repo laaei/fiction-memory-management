@@ -11,7 +11,7 @@ _QUOTE_RE = r'[“「][^”」]*[”」]'
 STYLE_TOLERANCE_DESC = (
     '容差：句长均值偏差≤max(5字, 基线×28%)；句长SD在基线0.65—1.5倍内；'
     '平均段长在基线0.6—1.5倍内；对话占比偏差≤15个百分点；'
-    '感叹号密度≤max(1.8, 基线×2.5)个/百字。默认仅提醒不影响 PASS（蓄爆/纯大战/密谈章可说明后保留），加 --style-strict 才硬拦。'
+    '感叹号密度≤max(1.8, 基线×2.5)个/百字。默认不改 PASS 但须逐条裁决：能局部改善节奏优先改，蓄爆/纯大战/密谈章保留须写段号理由；加 --style-strict 才硬拦。'
 )
 
 
@@ -128,10 +128,10 @@ def style_anchor_excerpt_versions(root: Path, config: dict, chapter: int) -> lis
     pairs = _anchor_pairs(root, config, before_chapter=chapter, prefer_before=True)
     if not pairs:
         return []
-    picked = pairs[:2]
+    picked = pairs[:max(1, int(config.get('style_anchor_max_count', 2)))]
     head = [
-        '## 文风锚点例段（指定锚点正史原文，只学句段节奏与口语，禁抄情节字句）', '',
-        '> 以下是 `style_anchor_chapters` 指定的本书早期/基准正史原文片段，用来校准句段节奏、自然口语连接与人物盘算浓度；严禁照搬其中情节、意象或连续字句。', '',
+        '## 文风锚点例段（指定锚点正史原文，只学句段节奏与口语，禁抄情节字句）',
+        '> 校准句段节奏与自然口语连接；严禁照搬情节、意象或连续字句。',
     ]
     blocks_v0: list[str] = []
     for num, p in picked:
@@ -156,7 +156,7 @@ def compare_style_to_baseline(text: str, baseline: dict) -> tuple[dict[str, floa
     if b['avg_para_len'] > 0 and (f['avg_para_len'] < b['avg_para_len'] * 0.6 or f['avg_para_len'] > b['avg_para_len'] * 1.5):
         warns.append(f"平均段长 {f['avg_para_len']} 字，超出基线 {b['avg_para_len']} 的 0.6—1.5 倍区间（段落切分习惯与前文不一致）")
     if abs(f['dialog_ratio'] - b['dialog_ratio']) > 0.15:
-        warns.append(f"引号内对白字数占比 {f['dialog_ratio'] * 100:.1f}%，偏离基线 {b['dialog_ratio'] * 100:.1f}% 超 ±15 个百分点（纯大战/蓄爆/密谈章可说明后保留）")
+        warns.append(f"引号内对白字数占比 {f['dialog_ratio'] * 100:.1f}%，偏离基线 {b['dialog_ratio'] * 100:.1f}% 超 ±15 个百分点（须裁决：能局部改善节奏则改，纯大战/蓄爆/密谈章保留须写段号理由）")
     ex_limit = max(1.8, b['exclaim_per_100'] * 2.5)
     if f['exclaim_per_100'] > ex_limit:
         warns.append(f"感叹号密度 {f['exclaim_per_100']} 个/百字，高于上限 {ex_limit:.1f}（基线 {b['exclaim_per_100']}），旁白与对白语气可能比前文咋呼")

@@ -71,7 +71,9 @@ def _load_targets(root: Path, config: dict[str, Any], draft_paths: list[Path] | 
     raise ValueError('reader-audit 需指定 --draft 草稿文件，或 --chapters A-B 审校正史正文')
 
 
-def _boundary_lines(root: Path, canon_dir_abs: str, first_target: int, last_target: int, target_nums: set[int], prior_nums: list[int], digits: int, budget: int) -> list[str]:
+def _boundary_lines(root: Path, canon_dir_abs: str, first_target: int, last_target: int, target_nums: set[int], prior_nums: list[int], digits: int, budget: int, blind_timeout: int = 180) -> list[str]:
+    blind_timeout = max(60, min(300, int(blind_timeout)))
+    hard_stop_left = 60 if blind_timeout >= 120 else 30
     prior_desc = f'第 1 章到第 {prior_nums[-1]} 章（共 {len(prior_nums)} 章前序正史）' if prior_nums else '（本批之前暂无前序正史）'
     sample_name = f'{1:0{digits}d}.md'
     max_prior = prior_nums[-1] if prior_nums else 0
@@ -91,7 +93,8 @@ def _boundary_lines(root: Path, canon_dir_abs: str, first_target: int, last_targ
         '- Grep 只用 `output_mode: "content"`，`head_limit` 设 15—25，上下文参数 `-A`/`-B`/`-C` 不超过 1；优先搜 2—4 个具体专名/规则词的或关系（如 `休战|停赛|静养`），禁止用 `.*`、`第.章` 等宽泛正则批量捞整章；',
         f'- 确需 Read 回查时，只准读正史目录下章号**严格小于 {first_target}** 的文件（`{digits}` 位数字命名，如 `{sample_name}`，最大前序章号 {max_prior}），且必须带 `offset` 与 `limit`（`limit` ≤ 20 行），**严禁不带 limit 通读整章**；注意 `[段N]` 是非空行序号（含标题），不等于 Read 物理行号；',
         f'- 若正史目录里存在章号 ≥ {first_target} 但不在本次待审清单中的文件（例如回审旧章时目录里已有后续章节），**不得把其内容当作读者已知信息**；',
-        '- **顺序纪律**：先顺读本包第一至四节（前情时间轴、最近全文、前情速览、待审稿全文），读待审稿时凭第一感记下所有“愣一下”的疑点，**最后**再去查第五节证据附录与定点回查，避免先入为主。', '',
+        '- **顺序纪律**：先顺读本包第一至四节（前情时间轴、最近全文、前情速览、待审稿全文），读待审稿时凭第一感记下所有“愣一下”的疑点，**最后**再去查第五节证据附录与定点回查，避免先入为主；',
+        f'- **硬时限与工具预算铁律（防超支，优先级高于把疑点查全）**：你的硬时限为 {blind_timeout} 秒（若派发词另给秒数以派发词为准），全部 Read+Grep 工具调用合计不超过 20 次，其中包外 Grep+Read 合计不超过 8 次。前段用 1—2 次带足 limit 的 Read 读完本包主体并记直觉疑点，中段只对 A 级候选做定点回查；一旦进入剩余最后 {hard_stop_left} 秒或工具次数将尽，**立即停止一切新的 Read/Grep**，按已读内容直接在最终回复里输出报告，严禁再补查。没查完的疑点宁可不列或标“未复核”放 B 级，也绝不超时。', '',
         '**判断诚实纪律：**',
         '- 不许用“作者后面可能会解释”“这是伏笔吧”替正文开脱，也不准把脑补设定当正史；',
         '- 引用正史事实必须给出 `第X章 + 段号 + 连续原文短引`（段号按非空行含标题从 1 计）；包内证据引文的首尾 `…` 只是同段截短标记，抄入报告时去掉首尾 `…` 即为连续原文；查不到写“前文未查到交代”，不要断言绝对没写。', '',
@@ -119,6 +122,7 @@ def _checklist_lines() -> list[str]:
         '- **A 级·确证穿帮或首现漏交代**：正文内部/与正史原文明确矛盾，或设定性名词首现完全没解释、道具逻辑断裂。',
         '- **B 级·读者疑惑与悬念边界**：读到这里读者会愣神/困惑，但可能是作者故意埋的悬念——写出读者卡在哪一步即可。',
         '- **C 级·出戏与结构用笔硌硬**：网络梗跳戏、视角偷跑、像旁白硬塞规则、成段三层同义复述、关键交锋被概述、腔调与正史判若两书等（跳过中间动作导致看不懂因果的单场断层按影响归 A 或 B；纯句式/词藻/感叹号/破折号等表层文字问题移交去味精修 Pass，不列 C）。', '',
+        '**交报告时限铁律**：严格在派发词给定硬时限（默认 180 秒，硬区间 60—300 秒）内交报告；剩余最后 60 秒或工具次数将尽时立即停查输出，交报告优先于查证完整性。',
         '**篇幅硬上限（防主会话上下文被长报告淹没重点，违反即不合格）**：',
         '- **每条总字数 ≤180 字，绝对硬顶 200 字**（含编号标题与①②③④全部文字）；**纯读者总评 ≤60 字**；整份报告控制在 3000 字以内。',
         '- 结构不变，四要素分项限额：编号+一句话标题 ≤18 字（只写核心结论）；`① 位置` 写 `第X章 段N`（同源合并最多列 3 个段号）+ **至多 1 处连续短引（≤18 字）**，其余段号只给号不贴引文；`② 读者第一感受` **1 句话 ≤35 字**；`③ 查证依据` **≤45 字**（`第X章段N` + ≤15 字短引，或“前文未查到交代”）；`④ 具体修改方向` **1 句话 ≤40 字**，只给一个推荐修补思路（不替作者写后续大纲）。',
@@ -183,7 +187,7 @@ def _assemble_budgeted(fixed: dict[str, list[str]], tl_groups: list[tuple[int, s
     return content, stats
 
 
-def build_reader_audit_pack(root: Path, draft_paths: list[Path] | None = None, chapters_spec: str | None = None, recent_full: int = 4, budget: int = DEFAULT_AUDIT_BUDGET) -> dict[str, Any]:
+def build_reader_audit_pack(root: Path, draft_paths: list[Path] | None = None, chapters_spec: str | None = None, recent_full: int = 4, budget: int = DEFAULT_AUDIT_BUDGET, blind_timeout: int = 180) -> dict[str, Any]:
     """Assemble a reader-blind audit pack with bounded O(1) context size and extractive canon evidence.
 
     Reads ONLY manuscript/chapters/*.md (plus project.json numeric/file config) and target drafts.
@@ -193,6 +197,7 @@ def build_reader_audit_pack(root: Path, draft_paths: list[Path] | None = None, c
     config = load_config(root)
     digits = int(config.get('chapter_digits', 6))
     budget = int(budget)
+    blind_timeout = max(60, min(300, int(blind_timeout)))
     ms_dir = root / 'manuscript' / 'chapters'
     canon_files: dict[int, Path] = {}
     if ms_dir.is_dir():
@@ -210,7 +215,7 @@ def build_reader_audit_pack(root: Path, draft_paths: list[Path] | None = None, c
     earlier_nums = [n for n in prior_nums if n not in recent_set]
     canon_dir_abs = str(ms_dir.resolve())
     prior_lines = {n: read_non_empty_lines(canon_files[n]) for n in prior_nums}
-    b0 = _boundary_lines(root, canon_dir_abs, first_target, last_target, target_nums, prior_nums, digits, budget)
+    b0 = _boundary_lines(root, canon_dir_abs, first_target, last_target, target_nums, prior_nums, digits, budget, blind_timeout=blind_timeout)
     b2 = _block_lines_for_recent(canon_files, prior_lines, recent_nums)
     b4 = _target_lines(target_chapters)
     b6 = _checklist_lines()
@@ -243,5 +248,5 @@ def build_reader_audit_pack(root: Path, draft_paths: list[Path] | None = None, c
         'first_chapter': first_target, 'last_chapter': last_target, 'prior_canon_count': len(prior_nums),
         'recent_full_chapters': recent_nums,
         'whitelist_paths': [str(canon_files[n]) for n in prior_nums] + sorted({str(t['path']) for t in target_chapters}),
-        'canon_grep_dir': canon_dir_abs, 'budget': budget, 'zero_hit_candidates': anc['zero_hit'], 'pack_stats': stats,
+        'canon_grep_dir': canon_dir_abs, 'budget': budget, 'blind_timeout': blind_timeout, 'zero_hit_candidates': anc['zero_hit'], 'pack_stats': stats,
     }

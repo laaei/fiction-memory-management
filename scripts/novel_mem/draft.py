@@ -30,7 +30,7 @@ def _write_draft_qc_md(write_qc_report, results, ok, avg_hook, hard_issues, min_
         lines_md.append('')
     sw_all = [(r['chapter'], w) for r in results for w in r.get('style_warnings') or []]
     if sw_all:
-        lines_md += ['## 文风基线偏离提醒（软参考，默认不影响 PASS）', '']
+        lines_md += ['## 文风基线偏离提醒（须逐条裁决：合理可改优先局部改，特殊章型保留或误报写明段号理由；默认不改 PASS）', '']
         lines_md.extend((f'- 第{ch}章：{w}' for ch, w in sw_all))
         lines_md.append('')
     rv_all = [(r['chapter'], rv) for r in results for rv in ((r.get('deslop') or {}).get('reviews') or [])]
@@ -57,7 +57,7 @@ def _format_style_block(results, style_baseline, style_strict_eff, no_style):
     b = style_baseline['median']
     chs = style_baseline['chapters']
     rng = f'第{chs[0]}章' if len(chs) == 1 else f'第{chs[0]}—{chs[-1]}章'
-    mode = '硬拦模式，--style-strict 生效偏离计失败' if style_strict_eff else '软提醒模式，偏离默认不影响 PASS'
+    mode = '硬拦模式，--style-strict 生效偏离计失败' if style_strict_eff else '软提醒模式，偏离默认不改 PASS，但须逐条三态裁决'
     src_note = '指定锚点正史' if style_baseline.get('source') == 'anchor' else '最近正史'
     out = [f'文风基线对照：{src_note}{rng}中位数（{mode}）——句长 {b["avg_sent_len"]:.1f}±{b["sent_len_sd"]:.1f}，段长 {b["avg_para_len"]:.1f}，引号内对白 {b["dialog_ratio"] * 100:.1f}%，感叹 {b["exclaim_per_100"]:.2f}/百字']
     for r in results:
@@ -85,7 +85,7 @@ def _format_deslop_blocks(results, unused_acks=None) -> list[str]:
             out.append(f'  …其余 {len(rv_all) - 20} 章复核项省略（改完上方项再复检即刷新）')
     ds_all = [(r['chapter'], h) for r in results for h in (r.get('deslop_hints') or [])]
     if ds_all:
-        out.append(f'去AI味软提醒（共 {len(ds_all)} 条，不影响 PASS；针对模板腔连用与细纲原句照搬，勿把单次有效修辞或直写情绪硬改成微动作）：')
+        out.append(f'去AI味软提醒（共 {len(ds_all)} 条，不改 PASS，但须逐条裁决：有效可改与细纲照搬优先局部改后复检；保留/误报写明段号理由，勿把有效修辞或直写情绪硬改成微动作）：')
         for ch_n, h in ds_all[:24]:
             out.append(f'  - 第{ch_n}章 {h}')
         if len(ds_all) > 24:
@@ -108,7 +108,7 @@ def _format_draft_stdout(results, summary, ok, hard_issues, avg_hook, min_c, max
     out_lines.extend(_format_style_block(results, style_baseline, style_strict_eff, no_style))
     dh_all = [(r['chapter'], h) for r in results for h in (r.get('dialog_hints') or [])]
     if dh_all:
-        out_lines.append(f'对白AI腔软提醒（共 {len(dh_all)} 条，不影响 PASS；针对逗号长链排比、规则播报台词、客套汇报与套话提示语，按段号局部改口语，不要为凑指标硬拼长句）：')
+        out_lines.append(f'对白AI腔软提醒（共 {len(dh_all)} 条，不改 PASS，但须逐条裁决：逗号长链排比/规则播报/客套汇报能改则按段号局部改口语；角色原声或有意设计保留须写段号理由，勿硬拼长句）：')
         for ch_n, h in dh_all[:30]:
             out_lines.append(f'  - 第{ch_n}章 {h}')
         if len(dh_all) > 30:

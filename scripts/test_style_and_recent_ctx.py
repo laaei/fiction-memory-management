@@ -70,6 +70,8 @@ class StyleAndRecentCtxTests(NmCoreFixtures, unittest.TestCase):
         self.assertTrue(s_def['chapter_results'][0]['style_warnings'])
         self.assertIn('文风基线对照', r_def)
         self.assertIn('软提醒模式', r_def)
+        self.assertIn('逐条三态裁决', r_def)
+        self.assertIn('须逐条裁决', r_def)
         self.assertIn('容差', r_def)
 
         s_strict, r_strict = novel_memory.run_check_draft(self.root, [d1], style_strict=True)

@@ -391,5 +391,5 @@ def scan_deslop(lines: list[str], config: dict[str, Any], chapter: int | None = 
         soft_list.extend(_outline_copy_hints(outline_rows, chapter, body_items, min_oc))
     per_cap = int(config.get('deslop_soft_cap_per_chapter', 14))
     if len(soft_list) > per_cap:
-        soft_list = soft_list[:per_cap] + [f'…另有 {len(soft_list) - per_cap} 条去味软提醒省略（软提醒不卡 PASS，先改已列项）']
+        soft_list = soft_list[:per_cap] + [f'…另有 {len(soft_list) - per_cap} 条去味软提醒省略（软提醒不改 PASS，先改已列项，余下按同规则裁决）']
     return {'hard_issues': hard_issues, 'hard_fix_items': hard_fix, 'reviews': reviews, 'review_issues': review_issues, 'soft_hints': soft_list, 'stats': stats}

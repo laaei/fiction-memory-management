@@ -195,6 +195,30 @@ class ReaderBlindAuditTests(NmInitBase, unittest.TestCase):
             code3 = novel_memory.main()
         self.assertEqual(code3, 1)
 
+    def test_blind_timeout_and_dual_agent_prompt_rules(self) -> None:
+        info = novel_memory.build_reader_audit_pack(self.root, draft_paths=[self.d1], blind_timeout=180)
+        self.assertEqual(info['blind_timeout'], 180)
+        self.assertIn('硬时限为 180 秒', info['content'])
+        self.assertIn('交报告优先于查证完整性', info['content'])
+        info_hi = novel_memory.build_reader_audit_pack(self.root, draft_paths=[self.d1], blind_timeout=999)
+        self.assertEqual(info_hi['blind_timeout'], 300)
+        info_lo = novel_memory.build_reader_audit_pack(self.root, draft_paths=[self.d1], blind_timeout=10)
+        self.assertEqual(info_lo['blind_timeout'], 60)
+        out_p = self.root / 'context' / 'timeout_blind.md'
+        buf = io.StringIO()
+        argv = ['novel_memory.py', 'reader-audit', str(self.root), '--draft', str(self.d1), '--blind-timeout', '240', '--output', str(out_p), '--json', '--force']
+        with mock.patch('sys.argv', argv), contextlib.redirect_stdout(buf):
+            code = novel_memory.main()
+        self.assertEqual(code, 0)
+        txt = buf.getvalue()
+        self.assertIn('硬时限为 240 秒', txt)
+        self.assertIn('两个全新只读子代理', txt)
+        self.assertIn('max_turns=12', txt)
+        self.assertIn('严禁同轮重派第三个子代理', txt)
+        self.assertIn('最多 3 轮', txt)
+        self.assertIn('硬顶200字', txt)
+        self.assertIn('"blind_timeout": 240', txt)
+
     def test_reader_audit_recalls_old_rules_and_flags_zero_hit_terms(self) -> None:
         for n in range(1, 31):
             special = ''

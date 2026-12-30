@@ -147,6 +147,9 @@ def _expand_events(ch: int, ch_spec: dict[str, Any], lines: list[str], text: str
         for k, v in ev.items():
             if k not in _EVENT_RESERVED and k not in full_ev and k != 'supersedes':
                 full_ev[k] = v
+        full_ev.setdefault('durability', 'persistent')
+        full_ev.setdefault('currency', 'current')
+        full_ev.setdefault('supersedes', [])
         if ev.get('supersedes'):
             full_ev['supersedes'] = resolve_ev_refs(ev['supersedes'], ch, len(raw_evs), [])
         full_ev.update({'id': eid, 'fact': str(ev['fact']).strip(), 'participants': ev_part, 'source': src})
